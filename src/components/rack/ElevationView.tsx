@@ -1,8 +1,14 @@
 import { ChevronLeft, ChevronRight, Minus, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { drawRowElevation, type BayHit, type BeamHit } from "@/lib/rack/elevation";
-import { resolveBay } from "@/lib/rack/bay-config";
+import {
+  drawRowElevation,
+  rowElevationMetrics,
+  type BayHit,
+  type BeamHit,
+  type ElevationZoomMode,
+} from "@/lib/rack/elevation";
+import { resolveBay, type BayScope } from "@/lib/rack/bay-config";
 import { calculateCapacity, getRowMultiplicity } from "@/lib/rack/geometry";
 import { useActiveGroup, useRackStore } from "@/lib/rack/store";
 import { BEAM_LENGTHS, FACE_HEIGHTS } from "@/lib/rack/types";
@@ -15,12 +21,13 @@ export function ElevationView() {
   const hitsRef = useRef<BeamHit[]>([]);
   const bayHitsRef = useRef<BayHit[]>([]);
   const dragRef = useRef<
-    | { kind: "beam"; bay: number; idx: number; startY: number; startHeight: number }
+    | { kind: "beam"; bay: number; idx: number; startX: number; startY: number; startHeight: number; startScroll: number }
     | { kind: "pan"; startX: number; startScroll: number }
     | null
   >(null);
   const scaleRef = useRef(1);
-  const [zoom, setZoom] = useState(1);
+  const [zoomMode, setZoomMode] = useState<ElevationZoomMode>("bay");
+  const [viewport, setViewport] = useState({ w: 0, h: 0 });
   const [applyToRow, setApplyToRow] = useState(false);
   const group = useActiveGroup();
   const groups = useRackStore((s) => s.groups);
@@ -41,7 +48,9 @@ export function ElevationView() {
   const capacity = calculateCapacity(groups, group.id);
   const bay = resolveBay(group, rowIndex, selectedBay);
   const faces = getRowMultiplicity(group);
-  const scope = applyToRow ? "row" : "bay";
+  const scope: BayScope = applyToRow ? "row" : "bay";
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
 
   useEffect(() => {
     const wrap = wrapRef.current;
@@ -65,6 +74,8 @@ export function ElevationView() {
       const drawn = drawRowElevation(ctx, {
         width,
         height,
+        viewportWidth: scrollRef.current?.clientWidth ?? width,
+        mode: zoomMode,
         group: active,
         rowIndex: Math.min(state.elevationRowIndex, Math.max(0, active.numRows - 1)),
         showDimensions: state.showDimensions,
@@ -85,7 +96,7 @@ export function ElevationView() {
       unsub();
       ro.disconnect();
     };
-  }, [zoom]);
+  }, [zoomMode]);
 
   function pointerPos(e: ReactPointerEvent<HTMLCanvasElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -104,7 +115,7 @@ export function ElevationView() {
       const active = state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0];
       const row = Math.min(state.elevationRowIndex, Math.max(0, active.numRows - 1));
       const height = resolveBay(active, row, hit.bay).beamLevels[hit.idx]?.height ?? 0;
-      dragRef.current = { kind: "beam", bay: hit.bay, idx: hit.idx, startY: pos.y, startHeight: height };
+      dragRef.current = { kind: "beam", bay: hit.bay, idx: hit.idx, startX: e.clientX, startY: pos.y, startHeight: height, startScroll: scrollRef.current?.scrollLeft ?? 0 };
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
@@ -130,6 +141,13 @@ export function ElevationView() {
       }
       return;
     }
+    // A horizontal-dominant drag pans the row instead of moving the beam,
+    // so swiping sideways scrolls bay to bay even starting on a beam.
+    if (Math.abs(e.clientX - drag.startX) > 12 && Math.abs(e.clientX - drag.startX) > Math.abs(e.clientY - (drag.startY + (e.currentTarget.getBoundingClientRect().top)))) {
+      dragRef.current = { kind: "pan", startX: drag.startX, startScroll: drag.startScroll };
+      if (scrollRef.current) scrollRef.current.scrollLeft = drag.startScroll - (e.clientX - drag.startX);
+      return;
+    }
     const pos = pointerPos(e);
     // Snap drags to 2" increments, like RackCraft Mobile.
     const deltaInches = Math.round(((drag.startY - pos.y) / Math.max(0.05, scaleRef.current)) / 2) * 2;
@@ -139,7 +157,7 @@ export function ElevationView() {
     const current = resolveBay(active, row, drag.bay).beamLevels[drag.idx]?.height;
     if (current === undefined) return;
     const step = drag.startHeight + deltaInches - current;
-    if (step !== 0) nudgeBayBeamLevel(row, drag.bay, drag.idx, step);
+    if (step !== 0) nudgeBayBeamLevel(row, drag.bay, drag.idx, step, scopeRef.current);
   }
 
   function onPointerUp() {
@@ -162,6 +180,7 @@ export function ElevationView() {
           state.selectedBayIndex,
           idx,
           e.key === "ArrowUp" ? step : -step,
+          scopeRef.current,
         );
       }
       if (e.key === "Escape") setSelectedBeamLevelIdx(null);
@@ -169,6 +188,57 @@ export function ElevationView() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [nudgeBayBeamLevel, setSelectedBeamLevelIdx]);
+
+  // Track the visible viewport so bay mode can size the scrollable canvas.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () => setViewport({ w: el.clientWidth, h: el.clientHeight });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const metrics =
+    viewport.w > 0
+      ? rowElevationMetrics({
+          viewportWidth: viewport.w,
+          height: Math.max(1, viewport.h),
+          group,
+          rowIndex,
+          showDimensions,
+          mode: zoomMode,
+        })
+      : null;
+  const contentWidth = metrics?.contentWidth ?? viewport.w;
+
+  // Default view on entering elevation / switching row: single-bay scale,
+  // scrolled to the selected bay.
+  const rowKey = `${group.id}:${rowIndex}`;
+  const lastRowKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastRowKey.current === rowKey) return;
+    lastRowKey.current = rowKey;
+    setZoomMode("bay");
+    requestAnimationFrame(() => {
+      if (scrollRef.current) scrollRef.current.scrollLeft = 0;
+    });
+  }, [rowKey]);
+
+  // Keep the selected bay visible when selection changes via controls.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !metrics || zoomMode !== "bay") return;
+    const bayX =
+      metrics.frontX +
+      metrics.bayLengths.slice(0, selectedBay).reduce((sum, len) => sum + len, 0) * metrics.scale;
+    const bayW = (metrics.bayLengths[selectedBay] ?? 0) * metrics.scale;
+    if (bayX < el.scrollLeft || bayX + bayW > el.scrollLeft + el.clientWidth) {
+      el.scrollTo({ left: Math.max(0, bayX - 40), behavior: "smooth" });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedBay, zoomMode]);
 
   const levelIdx = selectedBeamLevelIdx;
   const chip = (active: boolean) =>
@@ -231,13 +301,30 @@ export function ElevationView() {
             />
             Beam callouts
           </label>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => (z >= 2 ? 1 : 2))}
-            className="inline-flex h-8 items-center rounded-md border border-border bg-surface px-2.5 font-semibold hover:bg-surface-elevated"
-          >
-            {zoom >= 2 ? "Fit row" : "Zoom 2x"}
-          </button>
+          <span className="inline-flex overflow-hidden rounded-md border border-border" role="group" aria-label="Elevation zoom">
+            <button
+              type="button"
+              aria-pressed={zoomMode === "bay"}
+              onClick={() => setZoomMode("bay")}
+              className={cn(
+                "inline-flex h-11 items-center px-3 font-semibold sm:h-8",
+                zoomMode === "bay" ? "bg-accent/15 text-accent" : "bg-surface hover:bg-surface-elevated",
+              )}
+            >
+              1 bay
+            </button>
+            <button
+              type="button"
+              aria-pressed={zoomMode === "fit"}
+              onClick={() => setZoomMode("fit")}
+              className={cn(
+                "inline-flex h-11 items-center border-l border-border px-3 font-semibold sm:h-8",
+                zoomMode === "fit" ? "bg-accent/15 text-accent" : "bg-surface hover:bg-surface-elevated",
+              )}
+            >
+              Fit row
+            </button>
+          </span>
           <button
             type="button"
             onClick={() => setSelectedBeamLevelIdx(null)}
@@ -252,7 +339,7 @@ export function ElevationView() {
         ref={scrollRef}
         className="relative min-h-0 flex-1 overflow-x-auto overflow-y-hidden rounded-xl border border-border bg-paper"
       >
-        <div ref={wrapRef} className="relative h-full" style={{ width: `${zoom * 100}%` }}>
+        <div ref={wrapRef} className="relative h-full" style={{ width: contentWidth ? `${contentWidth}px` : "100%" }}>
           <canvas
             ref={canvasRef}
             className="h-full w-full touch-none"
@@ -301,7 +388,7 @@ export function ElevationView() {
               type="button"
               aria-label="Beam level down 2 inches"
               disabled={levelIdx === null}
-              onClick={() => levelIdx !== null && nudgeBayBeamLevel(rowIndex, selectedBay, levelIdx, -2)}
+              onClick={() => levelIdx !== null && nudgeBayBeamLevel(rowIndex, selectedBay, levelIdx, -2, scope)}
               className={cn(chip(false), "disabled:opacity-40")}
             >
               ↓2"
@@ -310,14 +397,14 @@ export function ElevationView() {
               type="button"
               aria-label="Beam level up 2 inches"
               disabled={levelIdx === null}
-              onClick={() => levelIdx !== null && nudgeBayBeamLevel(rowIndex, selectedBay, levelIdx, 2)}
+              onClick={() => levelIdx !== null && nudgeBayBeamLevel(rowIndex, selectedBay, levelIdx, 2, scope)}
               className={cn(chip(false), "disabled:opacity-40")}
             >
               ↑2"
             </button>
             <button
               type="button"
-              onClick={() => addBayBeamLevel(rowIndex, selectedBay)}
+              onClick={() => addBayBeamLevel(rowIndex, selectedBay, scope)}
               className={chip(false)}
             >
               <Plus className="size-3.5" /> Lvl
@@ -325,7 +412,7 @@ export function ElevationView() {
             <button
               type="button"
               disabled={levelIdx === null || bay.beamLevels.length <= 1}
-              onClick={() => levelIdx !== null && removeBayBeamLevel(rowIndex, selectedBay, levelIdx)}
+              onClick={() => levelIdx !== null && removeBayBeamLevel(rowIndex, selectedBay, levelIdx, scope)}
               className={cn(chip(false), "disabled:opacity-40")}
             >
               <Minus className="size-3.5" /> Lvl
@@ -362,7 +449,7 @@ export function ElevationView() {
         </div>
         <p className="mt-1 hidden text-[11px] text-muted sm:block">
           Tap a bay, tap a beam to select its level, drag it or use ↑/↓ (2" steps, Shift = 6").
-          Length/face buttons edit {applyToRow ? "every bay in this row" : "the selected bay only"}.
+          Length/face/level buttons edit {applyToRow ? "every bay in this row" : "the selected bay only"}. Swipe sideways to scroll the row; Fit row zooms out to every bay.
         </p>
       </div>
     </div>

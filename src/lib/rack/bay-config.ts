@@ -132,3 +132,61 @@ export function beamSpecTotals(group: ConfigGroup, faces: number): BeamSpecTotal
     (a, b) => a.beamLength - b.beamLength || Number.parseFloat(a.faceHeight) - Number.parseFloat(b.faceHeight),
   );
 }
+
+export type BayScope = "bay" | "row";
+
+export interface BayPatch {
+  beamLength?: number;
+  faceHeight?: string;
+}
+
+function targetBays(group: ConfigGroup, bayIndex: number, scope: BayScope): number[] {
+  return scope === "row"
+    ? Array.from({ length: Math.max(1, Math.round(group.baysPerRow) || 1) }, (_, b) => b)
+    : [bayIndex];
+}
+
+/** Apply a length/face patch to one bay or every bay in the row. Returns new overrides. */
+export function patchBays(
+  group: ConfigGroup,
+  rowIndex: number,
+  bayIndex: number,
+  patch: BayPatch,
+  scope: BayScope,
+): Record<string, BayOverride> | undefined {
+  const overrides = { ...(group.bayOverrides ?? {}) };
+  for (const b of targetBays(group, bayIndex, scope)) {
+    const resolved = resolveBay(group, rowIndex, b);
+    const next = { ...(overrides[bayKey(rowIndex, b)] ?? {}) };
+    if (patch.beamLength !== undefined) next.beamLength = patch.beamLength;
+    if (patch.faceHeight !== undefined) {
+      next.beamLevels = resolved.beamLevels.map((lvl) => ({ ...lvl, faceHeight: patch.faceHeight as string }));
+    }
+    overrides[bayKey(rowIndex, b)] = next;
+  }
+  return sanitizeBayOverrides({ ...group, bayOverrides: overrides });
+}
+
+/**
+ * Mutate beam levels of one bay or every bay in the row. `fn` receives each
+ * bay's resolved levels; returning undefined leaves that bay unchanged.
+ */
+export function mutateBayLevels(
+  group: ConfigGroup,
+  rowIndex: number,
+  bayIndex: number,
+  scope: BayScope,
+  fn: (levels: BeamLevel[], bay: number) => BeamLevel[] | undefined,
+): Record<string, BayOverride> | undefined {
+  const overrides = { ...(group.bayOverrides ?? {}) };
+  let changed = false;
+  for (const b of targetBays(group, bayIndex, scope)) {
+    const resolved = resolveBay(group, rowIndex, b);
+    const levels = fn(resolved.beamLevels, b);
+    if (!levels) continue;
+    changed = true;
+    overrides[bayKey(rowIndex, b)] = { ...(overrides[bayKey(rowIndex, b)] ?? {}), beamLevels: levels };
+  }
+  if (!changed) return group.bayOverrides;
+  return sanitizeBayOverrides({ ...group, bayOverrides: overrides });
+}

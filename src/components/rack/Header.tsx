@@ -11,7 +11,7 @@ const ProjectsPanel = lazy(() =>
   import("@/components/rack/ProjectsPanel").then((m) => ({ default: m.ProjectsPanel })),
 );
 import { loadProjectLibrary, overwriteDesign, saveProjectLibrary } from "@/lib/rack/projects";
-import { SourceLogo } from "@/components/rack/SourceLogo";
+import { RackCraftLogo } from "@/components/rack/SourceLogo";
 import { isFloorPlanDrawing } from "@/lib/rack/draw-flag";
 import { useActiveGroup, useRackStore } from "@/lib/rack/store";
 import { downloadBlob, downloadText } from "@/lib/utils";
@@ -167,9 +167,9 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
         </Button>
         <div className="hidden h-8 items-center rounded-md bg-paper px-2 min-[430px]:flex sm:h-9">
           <span className="px-0.5 text-sm font-extrabold tracking-tight text-paper-ink sm:hidden">
-            S<span className="text-brand">4</span>
+            R<span className="text-brand">C</span>
           </span>
-          <SourceLogo className="hidden h-5 w-auto sm:block" />
+          <RackCraftLogo className="hidden h-5 w-auto sm:block" />
         </div>
         <div className="min-w-0">
           <h1 className="truncate text-sm font-semibold leading-tight tracking-tight">

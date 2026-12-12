@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { beamSpecTotals, resolveBay, rowLengthIn, sanitizeBayOverrides } from "./bay-config.ts";
+import { beamSpecTotals, mutateBayLevels, patchBays, resolveBay, rowLengthIn, sanitizeBayOverrides } from "./bay-config.ts";
 import { computeBom } from "./bom.ts";
 import { DEMO_GROUPS } from "./defaults.ts";
 import { groupPalletPositions, hydrateGroup, rowFootprint } from "./geometry.ts";
@@ -139,5 +139,58 @@ describe("per-bay configuration", () => {
     });
     // Bay 1: 2 pallets x (2 levels + floor) = 6. Bay 2: 3 x (1 + floor) = 6.
     assert.equal(groupPalletPositions(g), 12);
+  });
+
+  it("apply-to-row ON patches length and face on every bay; OFF only the selected bay", () => {
+    const base = group({ baysPerRow: 4 });
+    const rowPatched = { ...base, bayOverrides: patchBays(base, 0, 1, { beamLength: 144, faceHeight: '6"' }, "row") };
+    for (let b = 0; b < 4; b++) {
+      assert.equal(resolveBay(rowPatched, 0, b).beamLength, 144);
+      assert.ok(resolveBay(rowPatched, 0, b).beamLevels.every((l) => l.faceHeight === '6"'));
+    }
+    // BOM follows: 4 bays x 2 levels x 2 beams = 16 of 144x6, none of 96x4.
+    assert.deepEqual(beamSpecTotals(rowPatched, 1), [{ beamLength: 144, faceHeight: '6"', qty: 16 }]);
+
+    const bayPatched = { ...base, bayOverrides: patchBays(base, 0, 1, { beamLength: 144 }, "bay") };
+    assert.equal(resolveBay(bayPatched, 0, 1).beamLength, 144);
+    assert.equal(resolveBay(bayPatched, 0, 0).beamLength, 96);
+    assert.equal(resolveBay(bayPatched, 0, 2).beamLength, 96);
+  });
+
+  it("apply-to-row ON adds/removes/nudges levels on every bay; OFF only the selected bay", () => {
+    const base = group({ baysPerRow: 3 });
+    const added = {
+      ...base,
+      bayOverrides: mutateBayLevels(base, 0, 0, "row", (levels) => [
+        ...levels,
+        { height: 144, faceHeight: '4"', pinType: "4P", description: "Level 3" },
+      ]),
+    };
+    for (let b = 0; b < 3; b++) assert.equal(resolveBay(added, 0, b).beamLevels.length, 3);
+
+    const nudged = {
+      ...added,
+      bayOverrides: mutateBayLevels(added, 0, 2, "row", (levels) =>
+        levels.map((l, i) => (i === 0 ? { ...l, height: l.height + 2 } : l)),
+      ),
+    };
+    for (let b = 0; b < 3; b++) assert.equal(resolveBay(nudged, 0, b).beamLevels[0].height, 50);
+
+    const removed = {
+      ...nudged,
+      bayOverrides: mutateBayLevels(nudged, 0, 1, "row", (levels) => levels.filter((_, i) => i !== 2)),
+    };
+    for (let b = 0; b < 3; b++) assert.equal(resolveBay(removed, 0, b).beamLevels.length, 2);
+
+    const single = {
+      ...base,
+      bayOverrides: mutateBayLevels(base, 0, 1, "bay", (levels) => [
+        ...levels,
+        { height: 144, faceHeight: '4"', pinType: "4P", description: "Level 3" },
+      ]),
+    };
+    assert.equal(resolveBay(single, 0, 1).beamLevels.length, 3);
+    assert.equal(resolveBay(single, 0, 0).beamLevels.length, 2);
+    assert.equal(resolveBay(single, 0, 2).beamLevels.length, 2);
   });
 });
