@@ -6,6 +6,7 @@ import { freshWorkingDesign } from "./fresh-design";
 import { clearOverlayDatabases, newLayoutDesign, scrubPersistedPlanOverlay } from "./new-layout";
 import { evenBeamHeight } from "./beam-height";
 import { buildFeature, sanitizeBuildingFeatures, snapFeatureToWall } from "./building-features";
+import { normalizeFenceHeight } from "./chain-link";
 import { normalizeRailLength, normalizeSectionCount, normalizeTurns } from "./guard-rail";
 import { colorForIndex, ensureRowLayouts, hydrateGroup, nextGroupId } from "./geometry";
 import { sameFloorPlanItem } from "./plan-select";
@@ -18,6 +19,7 @@ import type { AppliedImport, PlanBackdrop } from "./import/types";
 import type {
   BuildingFeature,
   BuildingFeatureKind,
+  ChainLinkFence,
   ConfigGroup,
   DigitizedSpecs,
   Facility,
@@ -80,6 +82,8 @@ interface RackActions {
   setFacility: (patch: Partial<Facility>) => void;
   commitFloorOutline: (points: PlanPoint[]) => void;
   addInteriorWall: (points: PlanPoint[]) => void;
+  addChainLinkFence: (points: PlanPoint[], heightFt: number) => void;
+  patchChainLinkFence: (id: string, patch: Partial<Pick<ChainLinkFence, "heightFt">>) => void;
   replaceInteriorWall: (id: string, points: PlanPoint[]) => void;
   removeInteriorWall: (id: string) => void;
   resetRowPositions: () => void;
@@ -230,6 +234,7 @@ function getItemPos(
   features: BuildingFeature[],
   item: FloorPlanItem,
   walls: InteriorWall[] = [],
+  fences: ChainLinkFence[] = [],
 ): { xFt: number; yFt: number } | null {
   if (item.type === "rack") {
     const row = groups[item.groupIndex]?.rowLayouts[item.rowIndex];
@@ -241,6 +246,10 @@ function getItemPos(
   }
   if (item.type === "wall") {
     const origin = walls.find((wall) => wall.id === item.wallId)?.points[0];
+    return origin ? { xFt: origin.xFt, yFt: origin.yFt } : null;
+  }
+  if (item.type === "fence") {
+    const origin = fences.find((fence) => fence.id === item.fenceId)?.points[0];
     return origin ? { xFt: origin.xFt, yFt: origin.yFt } : null;
   }
   if (item.type === "outline") return null;
@@ -417,6 +426,10 @@ export const useRackStore = create<RackStore>()(
               ...wall,
               points: wall.points.map((point) => shift(point.xFt, point.yFt)),
             })),
+            chainLinkFences: (facility.chainLinkFences ?? []).map((fence) => ({
+              ...fence,
+              points: fence.points.map((point) => shift(point.xFt, point.yFt)),
+            })),
           }),
           groups: groups.map((group) => ({
             ...group,
@@ -447,6 +460,39 @@ export const useRackStore = create<RackStore>()(
           facility: {
             ...facility,
             interiorWalls: [...(facility.interiorWalls ?? []), { id, points }],
+          },
+        });
+      },
+
+      addChainLinkFence: (points, heightFt) => {
+        if (points.length < 2) return;
+        const id =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `fence-${Date.now()}`;
+        const facility = get().facility;
+        setDesign({
+          facility: {
+            ...facility,
+            chainLinkFences: [
+              ...(facility.chainLinkFences ?? []),
+              { id, points, heightFt: normalizeFenceHeight(heightFt) },
+            ],
+          },
+          selectedItems: [{ type: "fence", fenceId: id, segment: 0 }],
+        });
+      },
+
+      patchChainLinkFence: (id, patch) => {
+        const facility = get().facility;
+        setDesign({
+          facility: {
+            ...facility,
+            chainLinkFences: (facility.chainLinkFences ?? []).map((fence) =>
+              fence.id === id
+                ? { ...fence, heightFt: normalizeFenceHeight(patch.heightFt ?? fence.heightFt) }
+                : fence,
+            ),
           },
         });
       },
@@ -508,6 +554,8 @@ export const useRackStore = create<RackStore>()(
         let nextFeatures = buildingFeatures;
         let nextWalls = facility.interiorWalls ?? [];
         let wallsMoved = false;
+        let nextFences = facility.chainLinkFences ?? [];
+        let fencesMoved = false;
         for (const { item, xFt, yFt } of updates) {
           const nx = clamp(xFt, -40, maxX);
           const ny = clamp(yFt, -40, maxY);
@@ -540,6 +588,21 @@ export const useRackStore = create<RackStore>()(
                 })),
               };
             });
+          } else if (item.type === "fence") {
+            nextFences = nextFences.map((fence) => {
+              if (fence.id !== item.fenceId || fence.points.length === 0) return fence;
+              const dx = nx - fence.points[0].xFt;
+              const dy = ny - fence.points[0].yFt;
+              if (dx === 0 && dy === 0) return fence;
+              fencesMoved = true;
+              return {
+                ...fence,
+                points: fence.points.map((point) => ({
+                  xFt: point.xFt + dx,
+                  yFt: point.yFt + dy,
+                })),
+              };
+            });
           } else if (item.type === "feature") {
             nextFeatures = nextFeatures.map((feature) => {
               if (feature.id !== item.featureId) return feature;
@@ -552,7 +615,15 @@ export const useRackStore = create<RackStore>()(
           groups: nextGroups,
           safetyElements: nextSafety,
           buildingFeatures: nextFeatures,
-          ...(wallsMoved ? { facility: { ...facility, interiorWalls: nextWalls } } : {}),
+          ...(wallsMoved || fencesMoved
+            ? {
+                facility: {
+                  ...facility,
+                  ...(wallsMoved ? { interiorWalls: nextWalls } : {}),
+                  ...(fencesMoved ? { chainLinkFences: nextFences } : {}),
+                },
+              }
+            : {}),
         });
       },
 
@@ -569,6 +640,7 @@ export const useRackStore = create<RackStore>()(
               buildingFeatures,
               item,
               facility.interiorWalls ?? [],
+              facility.chainLinkFences ?? [],
             );
             if (!pos) return null;
             return {
@@ -584,7 +656,12 @@ export const useRackStore = create<RackStore>()(
       rotateSelected: (angleDeg = 45) => {
         const { selectedItems, groups, safetyElements, buildingFeatures } = get();
         if (selectedItems.length === 0) return;
-        if (selectedItems.every((item) => item.type === "wall" || item.type === "outline")) return;
+        if (
+          selectedItems.every(
+            (item) => item.type === "wall" || item.type === "outline" || item.type === "fence",
+          )
+        )
+          return;
         let nextGroups = groups;
         let nextSafety = safetyElements;
         let nextFeatures = buildingFeatures;
@@ -913,6 +990,7 @@ export const useRackStore = create<RackStore>()(
             ...DEFAULT_FACILITY,
             outline: null,
             interiorWalls: [],
+            chainLinkFences: [],
           },
           viewReset: get().viewReset + 1,
           planBackdrop: null,

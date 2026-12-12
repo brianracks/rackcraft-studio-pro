@@ -1,3 +1,4 @@
+import { sanitizeChainLinkFences } from "./chain-link.ts";
 import type { Facility, FloorPlanItem, InteriorWall, PlanPoint } from "./types";
 
 /** The floor-plan grid is drawn every 10 ft. New wall points land on whole inches. */
@@ -251,6 +252,7 @@ export function sanitizeFacility(facility: Facility): Facility {
     ...facility,
     outline,
     interiorWalls: sanitizeInteriorWalls(facility.interiorWalls),
+    chainLinkFences: sanitizeChainLinkFences(facility.chainLinkFences),
   };
   return {
     ...next,
@@ -410,17 +412,22 @@ export function deleteWallSegments(
   newId: () => string = createWallId,
 ): Facility {
   const byWall = new Map<string, Set<number>>();
+  const byFence = new Map<string, Set<number>>();
   const outline = new Set<number>();
   for (const item of selected) {
     if (item.type === "wall" && Number.isInteger(item.segment) && item.segment >= 0) {
       const set = byWall.get(item.wallId) ?? new Set<number>();
       set.add(item.segment);
       byWall.set(item.wallId, set);
+    } else if (item.type === "fence" && Number.isInteger(item.segment) && item.segment >= 0) {
+      const set = byFence.get(item.fenceId) ?? new Set<number>();
+      set.add(item.segment);
+      byFence.set(item.fenceId, set);
     } else if (item.type === "outline" && Number.isInteger(item.segment) && item.segment >= 0) {
       outline.add(item.segment);
     }
   }
-  if (byWall.size === 0 && outline.size === 0) return facility;
+  if (byWall.size === 0 && byFence.size === 0 && outline.size === 0) return facility;
 
   let interiorChanged = false;
   let nextWalls = facility.interiorWalls ?? [];
@@ -449,6 +456,33 @@ export function deleteWallSegments(
     nextWalls = rebuilt;
   }
 
+  let fencesChanged = false;
+  let nextFences = facility.chainLinkFences ?? [];
+  if (byFence.size > 0) {
+    const rebuilt: typeof nextFences = [];
+    for (const fence of nextFences) {
+      const remove = byFence.get(fence.id);
+      if (!remove || remove.size === 0) {
+        rebuilt.push(fence);
+        continue;
+      }
+      const chains = chainsAfterRemoval(fence.points, remove);
+      if (
+        chains.length === 1 &&
+        chains[0].length === fence.points.length &&
+        samePoints(chains[0], fence.points)
+      ) {
+        rebuilt.push(fence);
+        continue;
+      }
+      fencesChanged = true;
+      chains.forEach((points, index) => {
+        rebuilt.push({ ...fence, id: index === 0 ? fence.id : newId(), points });
+      });
+    }
+    nextFences = rebuilt;
+  }
+
   const loopCount = exteriorLoop(facility).length;
   const existing = new Set(sanitizeOmittedOutline(facility.omittedOutline, loopCount));
   let outlineChanged = false;
@@ -457,10 +491,11 @@ export function deleteWallSegments(
     existing.add(index);
     outlineChanged = true;
   }
-  if (!interiorChanged && !outlineChanged) return facility;
+  if (!interiorChanged && !outlineChanged && !fencesChanged) return facility;
   return {
     ...facility,
     ...(interiorChanged ? { interiorWalls: nextWalls } : {}),
+    ...(fencesChanged ? { chainLinkFences: nextFences } : {}),
     ...(outlineChanged ? { omittedOutline: [...existing].sort((a, b) => a - b) } : {}),
   };
 }

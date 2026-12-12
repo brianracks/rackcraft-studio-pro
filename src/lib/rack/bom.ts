@@ -1,4 +1,5 @@
 import { getRowMultiplicity, palletsPerBay } from "./geometry.ts";
+import { fenceBomTotals } from "./chain-link.ts";
 import { guardRailSpec } from "./guard-rail.ts";
 import { manualLineToBom } from "./manual-bom.ts";
 import { bomPartNumber } from "./part-numbers.ts";
@@ -10,7 +11,7 @@ import {
   isSizedPart,
   quoteUnitPrice,
 } from "./steel.ts";
-import type { BomLine, ConfigGroup, ManualBomLine, PartKey, SafetyElement } from "./types.ts";
+import type { BomLine, ChainLinkFence, ConfigGroup, ManualBomLine, PartKey, SafetyElement } from "./types.ts";
 
 const SAFETY_PRICES = {
   sgrPost: { partNo: "CS-1", price: 35, label: "SGR Post", desc: '19" H guard-rail post' },
@@ -24,6 +25,7 @@ export function computeBom(
   groups: ConfigGroup[],
   safety: SafetyElement[] = [],
   manual: ManualBomLine[] = [],
+  fences: ChainLinkFence[] = [],
 ): {
   lines: BomLine[];
   grandTotal: number;
@@ -229,6 +231,68 @@ export function computeBom(
     );
   });
   pushSafety("bollard", SAFETY_PRICES.bollard.label, SAFETY_PRICES.bollard.desc, SAFETY_PRICES.bollard.partNo, bollardQty, SAFETY_PRICES.bollard.price);
+
+  // Chain-link fence: fabric by linear ft at height, line posts at <=10 ft
+  // on center, terminal posts at ends/corners, top rail in 21 ft lengths.
+  // Prices are placeholders in line with the safety-barrier estimates.
+  for (const total of fenceBomTotals(fences)) {
+    const pushFence = (
+      key: BomLine["partKey"],
+      type: string,
+      desc: string,
+      partNo: string,
+      qty: number,
+      unitPrice: number,
+    ) => {
+      if (qty <= 0) return;
+      const lineTotal = qty * unitPrice;
+      grandTotal += lineTotal;
+      lines.push({
+        groupId: "FENCE",
+        groupName: "Chain-link fence",
+        type,
+        description: desc,
+        partKey: key,
+        partNo,
+        qty,
+        unitPrice,
+        weightLb: null,
+        lineTotal,
+      });
+    };
+    pushFence(
+      "clFabric",
+      "Chain-Link Fabric",
+      `${total.heightFt}' H chain-link fabric (per linear ft)`,
+      `CLF-${total.heightFt * 12}`,
+      total.fabricLf,
+      4.5 + total.heightFt * 0.75,
+    );
+    pushFence(
+      "clLinePost",
+      "Fence Line Post",
+      `${total.heightFt}' fence line post (max 10' on center)`,
+      `CLP-L-${total.heightFt}`,
+      total.linePosts,
+      28,
+    );
+    pushFence(
+      "clTerminalPost",
+      "Fence Terminal Post",
+      `${total.heightFt}' fence end/corner post`,
+      `CLP-T-${total.heightFt}`,
+      total.terminalPosts,
+      42,
+    );
+    pushFence(
+      "clTopRail",
+      "Fence Top Rail",
+      `1-3/8" top rail, 21' length`,
+      "CL-TR-21",
+      total.topRailPieces,
+      24,
+    );
+  }
 
   for (const extra of manual) {
     const line = manualLineToBom(extra);

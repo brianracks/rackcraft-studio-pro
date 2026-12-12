@@ -27,7 +27,15 @@ import {
   itemsInBox,
   mergeFloorPlanSelection,
 } from "@/lib/rack/plan-select";
+import { ChainLinkFields } from "@/components/rack/ChainLinkFields";
 import { GuardRailFields } from "@/components/rack/GuardRailFields";
+import {
+  FENCE_DEFAULT_HEIGHT_FT,
+  FENCE_HEIGHT_OPTIONS,
+  fenceLayout,
+  hitChainLinkSegment,
+  normalizeFenceHeight,
+} from "@/lib/rack/chain-link";
 import { calculateCapacity } from "@/lib/rack/geometry";
 import { normalizeRailLength, normalizeSectionCount } from "@/lib/rack/guard-rail";
 import {
@@ -47,7 +55,7 @@ import type { FloorPlanItem, MeasurementsMode, PlanPoint, SafetyType } from "@/l
 import { backingStoreRatio } from "@/lib/utils";
 
 type DrawSession = {
-  kind: "outline" | "wall";
+  kind: "outline" | "wall" | "fence";
   points: PlanPoint[];
   hover: PlanPoint | null;
 };
@@ -123,6 +131,8 @@ export function FloorPlanView() {
   } | null>(null);
   const zoomLabelRef = useRef<HTMLSpanElement>(null);
   const [drawSession, setDrawSession] = useState<DrawSession | null>(null);
+  const [fenceHeightFt, setFenceHeightFt] = useState(FENCE_DEFAULT_HEIGHT_FT);
+  const fenceHeightRef = useRef(FENCE_DEFAULT_HEIGHT_FT);
   const [squareOn, setSquareOn] = useState(false);
   const drawRef = useRef<DrawSession | null>(null);
   const squareRef = useRef(false);
@@ -192,6 +202,7 @@ export function FloorPlanView() {
       marquee: marqueeRef.current,
       outline: state.facility.outline,
       interiorWalls: state.facility.interiorWalls ?? [],
+      chainLinkFences: state.facility.chainLinkFences ?? [],
       selectedWallId: null,
       draft: drawRef.current,
       backdrop:
@@ -355,6 +366,8 @@ export function FloorPlanView() {
       const box = rebasePlanPoints(session.points);
       if (box.widthFt < 10 || box.lengthFt < 10) return;
       useRackStore.getState().commitFloorOutline(session.points);
+    } else if (session.kind === "fence" && session.points.length >= 2) {
+      useRackStore.getState().addChainLinkFence(session.points, fenceHeightRef.current);
     } else if (session.points.length >= 2) {
       useRackStore.getState().addInteriorWall(session.points);
     } else {
@@ -399,6 +412,10 @@ export function FloorPlanView() {
         if (feature) starts.push({ item, xFt: feature.xFt, yFt: feature.yFt });
       } else if (item.type === "wall") {
         const origin = state.facility.interiorWalls?.find((wall) => wall.id === item.wallId)
+          ?.points[0];
+        if (origin) starts.push({ item, xFt: origin.xFt, yFt: origin.yFt });
+      } else if (item.type === "fence") {
+        const origin = state.facility.chainLinkFences?.find((fence) => fence.id === item.fenceId)
           ?.points[0];
         if (origin) starts.push({ item, xFt: origin.xFt, yFt: origin.yFt });
       }
@@ -451,11 +468,13 @@ export function FloorPlanView() {
     scale: number,
     pointerType: string,
   ): FloorPlanItem | null {
-    const hit = hitWallSegment(
-      ft,
-      useRackStore.getState().facility,
-      wallHitToleranceFt(scale, coarsePointer(pointerType)),
-    );
+    const facility = useRackStore.getState().facility;
+    const tolerance = wallHitToleranceFt(scale, coarsePointer(pointerType));
+    const hit = hitWallSegment(ft, facility, tolerance);
+    const fenceHit = hitChainLinkSegment(ft, facility.chainLinkFences ?? [], tolerance);
+    if (fenceHit && (!hit || fenceHit.distanceFt < hit.distanceFt)) {
+      return { type: "fence", fenceId: fenceHit.fenceId, segment: fenceHit.segment };
+    }
     if (!hit) return null;
     if (hit.kind === "outline") return { type: "outline", segment: hit.segment };
     if (!hit.wallId) return null;
@@ -807,6 +826,7 @@ export function FloorPlanView() {
           state.safetyElements,
           state.buildingFeatures,
           state.facility.interiorWalls ?? [],
+          state.facility.chainLinkFences ?? [],
         );
         setSelectedItems(mergeFloorPlanSelection(state.selectedItems, hits, drag.additive));
       }
@@ -893,7 +913,15 @@ export function FloorPlanView() {
 
   const wallCount = selected.filter((item) => item.type === "wall" || item.type === "outline").length;
   const wallOnly = selected.length > 0 && wallCount === selected.length;
-  const deleteLabel = wallOnly ? (wallCount > 1 ? "Delete walls" : "Delete wall") : "Delete";
+  const fenceOnly =
+    selected.length > 0 && selected.every((item) => item.type === "fence");
+  const deleteLabel = wallOnly
+    ? wallCount > 1
+      ? "Delete walls"
+      : "Delete wall"
+    : fenceOnly
+      ? "Delete fence"
+      : "Delete";
 
   const selectedMeta = (() => {
     if (selected.length === 0) return null;
@@ -902,11 +930,13 @@ export function FloorPlanView() {
       const bars = selected.filter((i) => i.type === "safety").length;
       const feats = selected.filter((i) => i.type === "feature").length;
       const walls = selected.filter((i) => i.type === "wall" || i.type === "outline").length;
+      const fences = selected.filter((i) => i.type === "fence").length;
       const parts = [];
       if (racks) parts.push(`${racks} row${racks > 1 ? "s" : ""}`);
       if (bars) parts.push(`${bars} barrier${bars > 1 ? "s" : ""}`);
       if (feats) parts.push(`${feats} feature${feats > 1 ? "s" : ""}`);
       if (walls) parts.push(`${walls} wall${walls > 1 ? "s" : ""}`);
+      if (fences) parts.push(`${fences} fence segment${fences > 1 ? "s" : ""}`);
       return parts.join(" + ") || `${selected.length} items selected`;
     }
     const item = selected[0];
@@ -923,6 +953,12 @@ export function FloorPlanView() {
     }
     if (item.type === "wall") return "Wall";
     if (item.type === "outline") return "Outer wall";
+    if (item.type === "fence") {
+      const fence = (facility.chainLinkFences ?? []).find((entry) => entry.id === item.fenceId);
+      if (!fence) return null;
+      const layout = fenceLayout(fence.points);
+      return `Chain-link fence · ${normalizeFenceHeight(fence.heightFt)}' H · ${formatPlanLength(layout.lengthFt)} · ${layout.terminalPosts + layout.linePosts} posts`;
+    }
     const el = safety[item.safetyIndex];
     if (!el) return null;
     const names: Record<SafetyType, string> = {
@@ -938,10 +974,10 @@ export function FloorPlanView() {
   })();
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col p-3 sm:p-4">
-      <div className="no-print mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold">Facility floor plan</h2>
+    <div className="flex min-h-0 flex-1 flex-col p-1.5 sm:p-4">
+      <div className="no-print mb-1.5 flex flex-wrap items-center justify-between gap-1.5 sm:mb-2 sm:gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <h2 className="hidden text-sm font-semibold lg:block">Facility floor plan</h2>
           {drawSession ? (
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -987,6 +1023,27 @@ export function FloorPlanView() {
               >
                 Cancel
               </button>
+              {drawSession.kind === "fence" ? (
+                <label className="inline-flex h-11 items-center gap-1.5 rounded-md border border-border bg-surface px-2 text-sm font-semibold">
+                  Height
+                  <select
+                    aria-label="Chain-link fence height"
+                    className="h-9 rounded bg-background px-1"
+                    value={fenceHeightFt}
+                    onChange={(e) => {
+                      const next = normalizeFenceHeight(Number(e.target.value));
+                      fenceHeightRef.current = next;
+                      setFenceHeightFt(next);
+                    }}
+                  >
+                    {FENCE_HEIGHT_OPTIONS.map((ft) => (
+                      <option key={ft} value={ft}>
+                        {ft}' H
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               <span className="font-mono text-xs text-accent">
                 {drawSession.points.length > 0 && drawSession.hover
                   ? formatPlanLength(
@@ -997,7 +1054,9 @@ export function FloorPlanView() {
                     )
                   : drawSession.kind === "outline"
                     ? "Tap corners"
-                    : "Tap wall points"}
+                    : drawSession.kind === "fence"
+                      ? "Tap fence points"
+                      : "Tap wall points"}
               </span>
             </div>
           ) : (
@@ -1005,21 +1064,28 @@ export function FloorPlanView() {
               <button
                 type="button"
                 onClick={() => startDraw("outline")}
-                className="inline-flex h-11 items-center rounded-md bg-accent px-3 text-sm font-semibold text-accent-foreground"
+                className="inline-flex h-11 items-center rounded-md bg-accent px-2.5 text-[13px] font-semibold text-accent-foreground sm:px-3 sm:text-sm"
               >
                 Draw floor plan
               </button>
               <button
                 type="button"
                 onClick={() => startDraw("wall")}
-                className="inline-flex h-11 items-center rounded-md border border-border bg-surface px-3 text-sm font-semibold"
+                className="inline-flex h-11 items-center rounded-md border border-border bg-surface px-2.5 text-[13px] font-semibold sm:px-3 sm:text-sm"
               >
                 Draw walls
               </button>
+              <button
+                type="button"
+                onClick={() => startDraw("fence")}
+                className="inline-flex h-11 items-center rounded-md border border-teal-700/50 bg-surface px-2.5 text-[13px] font-semibold text-teal-700 sm:px-3 sm:text-sm"
+              >
+                Draw fence
+              </button>
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-2 py-1 text-xs">
-            <span className="text-muted">Size</span>
+          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-surface px-1.5 py-0.5 text-[11px] sm:gap-2 sm:px-2 sm:py-1 sm:text-xs">
+            <span className="hidden text-muted sm:inline">Size</span>
             <LengthField
               feet={facility.widthFt}
               label="Facility width"
@@ -1035,7 +1101,7 @@ export function FloorPlanView() {
                 if (lengthFt >= 4) setFacility({ lengthFt });
               }}
             />
-            <span className="ml-1 text-muted">Aisle</span>
+            <span className="ml-0.5 text-muted sm:ml-1">Aisle</span>
             <LengthField
               feet={facility.aisleWidthFt}
               label="Aisle width"
@@ -1093,7 +1159,7 @@ export function FloorPlanView() {
               rotateSelected(selected.every((item) => item.type === "feature") ? 90 : 45)
             }
             disabled={selected.length === 0}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-2.5 font-semibold text-accent-foreground disabled:opacity-40"
+            className="hidden h-8 items-center gap-1.5 rounded-md bg-accent px-2.5 font-semibold text-accent-foreground disabled:opacity-40 lg:inline-flex"
           >
             <RotateCw className="size-3" />
             <span className="hidden sm:inline">
@@ -1108,7 +1174,7 @@ export function FloorPlanView() {
           <button
             type="button"
             onClick={resetRowPositions}
-            className="inline-flex h-8 items-center rounded-md border border-border bg-surface px-2.5 hover:bg-surface-elevated"
+            className="hidden h-8 items-center rounded-md border border-border bg-surface px-2.5 hover:bg-surface-elevated lg:inline-flex"
           >
             Auto arrange
           </button>
@@ -1138,7 +1204,7 @@ export function FloorPlanView() {
         </div>
         {drawSession ? null : (
           <div
-            className={`absolute right-3 flex flex-col gap-1.5 sm:hidden ${selectedMeta ? "bottom-36" : "bottom-3"}`}
+            className={`absolute right-3 flex flex-col gap-1.5 sm:hidden ${selectedMeta ? "bottom-28" : "bottom-3"}`}
           >
             <button
               type="button"
@@ -1158,10 +1224,28 @@ export function FloorPlanView() {
         )}
         {selectedMeta ? (
           <div className="absolute bottom-3 left-3 flex max-w-[min(100%-1.5rem,40rem)] flex-wrap items-end gap-2 rounded-lg border border-border bg-background/95 px-3 py-2 text-xs shadow-lg">
-            <span className="mb-2 font-semibold text-accent sm:mb-0">Selected {selectedMeta}</span>
+            <span className="font-semibold text-accent">Selected {selectedMeta}</span>
+            {selected.length === 1 &&
+            (selected[0].type === "fence" ||
+              (selected[0].type === "safety" &&
+                safety[selected[0].safetyIndex]?.type !== "bollard")) ? (
+              <span className="w-full text-[11px] text-muted lg:hidden">
+                Drag to move · edit in config specs (☰ menu)
+              </span>
+            ) : null}
             {selected.length === 1 ? <SelectedWallLengths item={selected[0]} /> : null}
+            {/* Configure fields are desktop-only: on mobile this panel must not
+                block the plan. Edit guard rails / fence height in config specs,
+                then drag them here. */}
             {selected.length === 1 && selected[0].type === "safety" && safety[selected[0].safetyIndex] && safety[selected[0].safetyIndex].type !== "bollard" ? (
-              <GuardRailFields index={selected[0].safetyIndex} />
+              <div className="hidden lg:block">
+                <GuardRailFields index={selected[0].safetyIndex} />
+              </div>
+            ) : null}
+            {selected.length === 1 && selected[0].type === "fence" ? (
+              <div className="hidden lg:block">
+                <ChainLinkFields fenceId={selected[0].fenceId} />
+              </div>
             ) : null}
             <button
               type="button"
@@ -1244,7 +1328,7 @@ function LengthField({
   }, [feet, focused]);
   return (
     <input
-      className="h-11 w-full min-w-28 max-w-40 rounded border border-border bg-background px-2 text-center font-mono text-sm text-accent sm:w-32"
+      className="h-8 w-[4.6rem] min-w-0 max-w-40 rounded border border-border bg-background px-1 text-center font-mono text-xs text-accent sm:h-11 sm:w-32 sm:min-w-28 sm:px-2 sm:text-sm"
       aria-label={label}
       inputMode="text"
       autoComplete="off"

@@ -5,6 +5,7 @@ import {
   featureClearanceCorners,
   featureMetrics,
 } from "./building-features.ts";
+import { fenceLayout } from "./chain-link.ts";
 import { guardRailPath } from "./guard-rail.ts";
 import { encodeLayoutKeyword } from "./import/pdf-meta.ts";
 import { drawRotatedLabel } from "./pdf-label.ts";
@@ -206,6 +207,28 @@ function drawBoundary(
     for (const point of wall.points) {
       const at = toPage(point.xFt, point.yFt);
       doc.circle(at.x, at.y, 2.4, "F");
+    }
+  }
+  for (const fence of facility.chainLinkFences ?? []) {
+    doc.setDrawColor(15, 118, 110);
+    doc.setLineWidth(1.7);
+    doc.setLineDashPattern([5, 3], 0);
+    strokeOpen(doc, toPage, fence.points);
+    doc.setLineDashPattern([], 0);
+    for (const post of fenceLayout(fence.points).posts) {
+      const at = toPage(post.point.xFt, post.point.yFt);
+      if (post.kind === "terminal") doc.setFillColor(19, 78, 74);
+      else doc.setFillColor(20, 184, 166);
+      doc.circle(at.x, at.y, post.kind === "terminal" ? 3 : 2, "F");
+    }
+    const mid = fence.points[Math.floor(fence.points.length / 2)] ?? fence.points[0];
+    if (mid) {
+      const at = toPage(mid.xFt, mid.yFt);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8);
+      doc.setTextColor(19, 78, 74);
+      doc.text(`CL ${fence.heightFt}'`, at.x, at.y - 5, { align: "center" });
+      doc.setTextColor(0, 0, 0);
     }
   }
   doc.setLineCap("butt");
@@ -521,6 +544,16 @@ function drawSummaryPage(doc: jsPDF, input: FloorPlanPdfInput): number {
       y += 13;
     }
     const interiors = input.facility.interiorWalls ?? [];
+    for (const fence of input.facility.chainLinkFences ?? []) {
+      if (y > PAGE_H - MARGIN) break;
+      const layout = fenceLayout(fence.points);
+      doc.text(
+        `Chain-link fence ${fence.heightFt}' H  ${planSegmentLengths(fence.points, false).map(formatPlanLength).join("  ·  ")}  ·  ${layout.terminalPosts} terminal + ${layout.linePosts} line posts`,
+        MARGIN,
+        y,
+      );
+      y += 13;
+    }
     if (interiors.length === 0) {
       if (y <= PAGE_H - MARGIN) doc.text("No interior walls.", MARGIN, y);
     } else {
