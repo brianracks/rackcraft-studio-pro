@@ -1,5 +1,5 @@
 import { getRowMultiplicity, palletsPerBay } from "./geometry.ts";
-import { fenceBomTotals } from "./chain-link.ts";
+import { fenceBomTotals, gateBomTotals } from "./chain-link.ts";
 import { guardRailSpec } from "./guard-rail.ts";
 import { manualLineToBom } from "./manual-bom.ts";
 import { bomPartNumber } from "./part-numbers.ts";
@@ -263,7 +263,7 @@ export function computeBom(
     pushFence(
       "clFabric",
       "Chain-Link Fabric",
-      `${total.heightFt}' H chain-link fabric (per linear ft)`,
+      `${total.heightFt}' H chain-link fabric (per linear ft, gate openings deducted)`,
       `CLF-${total.heightFt * 12}`,
       total.fabricLf,
       4.5 + total.heightFt * 0.75,
@@ -287,10 +287,58 @@ export function computeBom(
     pushFence(
       "clTopRail",
       "Fence Top Rail",
-      `1-3/8" top rail, 21' length`,
+      `1-3/8" top rail, 21' length (gate openings deducted)`,
       "CL-TR-21",
       total.topRailPieces,
       24,
+    );
+    pushFence(
+      "clGatePost",
+      "Fence Gate Post",
+      `${total.heightFt}' gate post (2 per gate, heavier than terminal)`,
+      `CLP-G-${total.heightFt}`,
+      total.gatePosts,
+      48,
+    );
+  }
+  // Swing gates by width x fence height (10' = double swing), plus a
+  // hinges/latch/drop-rod hardware set per gate. Placeholder prices.
+  for (const gate of gateBomTotals(fences)) {
+    const pushGate = (
+      key: BomLine["partKey"],
+      type: string,
+      desc: string,
+      partNo: string,
+      unitPrice: number,
+    ) => {
+      const lineTotal = gate.count * unitPrice;
+      grandTotal += lineTotal;
+      lines.push({
+        groupId: "FENCE",
+        groupName: "Chain-link fence",
+        type,
+        description: desc,
+        partKey: key,
+        partNo,
+        qty: gate.count,
+        unitPrice,
+        weightLb: null,
+        lineTotal,
+      });
+    };
+    pushGate(
+      "clGate",
+      "Chain-Link Gate",
+      `${gate.widthFt}' W x ${gate.heightFt}' H ${gate.widthFt >= 10 ? "double-swing" : "swing"} gate frame + fabric`,
+      `CLG-${gate.widthFt * 12}x${gate.heightFt * 12}`,
+      160 + gate.widthFt * 38 + gate.heightFt * 24,
+    );
+    pushGate(
+      "clGateHardware",
+      "Gate Hardware Set",
+      `Hinges, latch${gate.widthFt >= 10 ? ", drop rod" : ""} for ${gate.widthFt}' gate`,
+      `CLG-HW-${gate.widthFt}`,
+      gate.widthFt >= 10 ? 68 : 45,
     );
   }
 

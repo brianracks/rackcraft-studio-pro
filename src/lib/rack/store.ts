@@ -6,7 +6,13 @@ import { freshWorkingDesign } from "./fresh-design";
 import { clearOverlayDatabases, newLayoutDesign, scrubPersistedPlanOverlay } from "./new-layout";
 import { evenBeamHeight } from "./beam-height";
 import { buildFeature, sanitizeBuildingFeatures, snapFeatureToWall } from "./building-features";
-import { normalizeFenceHeight } from "./chain-link";
+import {
+  GATE_DEFAULT_WIDTH_FT,
+  clampGateOffset,
+  normalizeFenceHeight,
+  normalizeGateWidth,
+  resolvedGates,
+} from "./chain-link";
 import { normalizeRailLength, normalizeSectionCount, normalizeTurns } from "./guard-rail";
 import { colorForIndex, ensureRowLayouts, hydrateGroup, nextGroupId } from "./geometry";
 import { sameFloorPlanItem } from "./plan-select";
@@ -20,6 +26,7 @@ import type {
   BuildingFeature,
   BuildingFeatureKind,
   ChainLinkFence,
+  ChainLinkGate,
   ConfigGroup,
   DigitizedSpecs,
   Facility,
@@ -84,6 +91,13 @@ interface RackActions {
   addInteriorWall: (points: PlanPoint[]) => void;
   addChainLinkFence: (points: PlanPoint[], heightFt: number) => void;
   patchChainLinkFence: (id: string, patch: Partial<Pick<ChainLinkFence, "heightFt">>) => void;
+  addChainLinkGate: (fenceId: string, segment: number) => void;
+  patchChainLinkGate: (
+    fenceId: string,
+    gateId: string,
+    patch: Partial<Pick<ChainLinkGate, "widthFt" | "offsetFt">>,
+  ) => void;
+  removeChainLinkGate: (fenceId: string, gateId: string) => void;
   replaceInteriorWall: (id: string, points: PlanPoint[]) => void;
   removeInteriorWall: (id: string) => void;
   resetRowPositions: () => void;
@@ -251,6 +265,11 @@ function getItemPos(
   if (item.type === "fence") {
     const origin = fences.find((fence) => fence.id === item.fenceId)?.points[0];
     return origin ? { xFt: origin.xFt, yFt: origin.yFt } : null;
+  }
+  if (item.type === "gate") {
+    const fence = fences.find((entry) => entry.id === item.fenceId);
+    const gate = fence ? resolvedGates(fence).find((entry) => entry.gate.id === item.gateId) : null;
+    return gate ? gate.center : null;
   }
   if (item.type === "outline") return null;
   const feature = features.find((entry) => entry.id === item.featureId);
@@ -497,6 +516,79 @@ export const useRackStore = create<RackStore>()(
         });
       },
 
+      addChainLinkGate: (fenceId, segment) => {
+        const facility = get().facility;
+        const fence = (facility.chainLinkFences ?? []).find((entry) => entry.id === fenceId);
+        const a = fence?.points[segment];
+        const b = fence?.points[segment + 1];
+        if (!fence || !a || !b) return;
+        const segLen = Math.hypot(b.xFt - a.xFt, b.yFt - a.yFt);
+        if (segLen <= 0) return;
+        const id =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `gate-${Date.now()}`;
+        const gate: ChainLinkGate = {
+          id,
+          segment,
+          widthFt: GATE_DEFAULT_WIDTH_FT,
+          offsetFt: clampGateOffset(segLen / 2, GATE_DEFAULT_WIDTH_FT, segLen),
+        };
+        setDesign({
+          facility: {
+            ...facility,
+            chainLinkFences: (facility.chainLinkFences ?? []).map((entry) =>
+              entry.id === fenceId ? { ...entry, gates: [...(entry.gates ?? []), gate] } : entry,
+            ),
+          },
+          selectedItems: [{ type: "gate", fenceId, gateId: id }],
+        });
+      },
+
+      patchChainLinkGate: (fenceId, gateId, patch) => {
+        const facility = get().facility;
+        setDesign({
+          facility: {
+            ...facility,
+            chainLinkFences: (facility.chainLinkFences ?? []).map((fence) => {
+              if (fence.id !== fenceId) return fence;
+              return {
+                ...fence,
+                gates: (fence.gates ?? []).map((gate) => {
+                  if (gate.id !== gateId) return gate;
+                  const widthFt = normalizeGateWidth(patch.widthFt ?? gate.widthFt);
+                  const a = fence.points[gate.segment];
+                  const b = fence.points[gate.segment + 1];
+                  const segLen = a && b ? Math.hypot(b.xFt - a.xFt, b.yFt - a.yFt) : 0;
+                  return {
+                    ...gate,
+                    widthFt,
+                    offsetFt: clampGateOffset(patch.offsetFt ?? gate.offsetFt, widthFt, segLen),
+                  };
+                }),
+              };
+            }),
+          },
+        });
+      },
+
+      removeChainLinkGate: (fenceId, gateId) => {
+        const facility = get().facility;
+        setDesign({
+          facility: {
+            ...facility,
+            chainLinkFences: (facility.chainLinkFences ?? []).map((fence) =>
+              fence.id === fenceId
+                ? { ...fence, gates: (fence.gates ?? []).filter((gate) => gate.id !== gateId) }
+                : fence,
+            ),
+          },
+          selectedItems: get().selectedItems.filter(
+            (item) => !(item.type === "gate" && item.fenceId === fenceId && item.gateId === gateId),
+          ),
+        });
+      },
+
       replaceInteriorWall: (id, points) => {
         if (points.length < 2) return;
         const facility = get().facility;
@@ -603,6 +695,29 @@ export const useRackStore = create<RackStore>()(
                 })),
               };
             });
+          } else if (item.type === "gate") {
+            nextFences = nextFences.map((fence) => {
+              if (fence.id !== item.fenceId) return fence;
+              const gate = (fence.gates ?? []).find((entry) => entry.id === item.gateId);
+              const a = gate ? fence.points[gate.segment] : undefined;
+              const b = gate ? fence.points[gate.segment + 1] : undefined;
+              if (!gate || !a || !b) return fence;
+              const dxSeg = b.xFt - a.xFt;
+              const dySeg = b.yFt - a.yFt;
+              const segLen = Math.hypot(dxSeg, dySeg);
+              if (segLen <= 0) return fence;
+              const along =
+                ((nx - a.xFt) * dxSeg + (ny - a.yFt) * dySeg) / segLen;
+              const offsetFt = clampGateOffset(along, gate.widthFt, segLen);
+              if (offsetFt === gate.offsetFt) return fence;
+              fencesMoved = true;
+              return {
+                ...fence,
+                gates: (fence.gates ?? []).map((entry) =>
+                  entry.id === item.gateId ? { ...entry, offsetFt } : entry,
+                ),
+              };
+            });
           } else if (item.type === "feature") {
             nextFeatures = nextFeatures.map((feature) => {
               if (feature.id !== item.featureId) return feature;
@@ -658,7 +773,7 @@ export const useRackStore = create<RackStore>()(
         if (selectedItems.length === 0) return;
         if (
           selectedItems.every(
-            (item) => item.type === "wall" || item.type === "outline" || item.type === "fence",
+            (item) => item.type === "wall" || item.type === "outline" || item.type === "fence" || item.type === "gate",
           )
         )
           return;

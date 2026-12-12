@@ -304,13 +304,17 @@ function WallLengths({ facility }: { facility: Facility }) {
               </li>
             ))}
         {(facility.chainLinkFences ?? []).map((fence, index) => {
-          const layout = fenceLayout(fence.points);
+          const layout = fenceLayout(fence.points, fence.gates ?? []);
           return (
             <li key={fence.id}>
               Chain-link fence {index + 1} · {fence.heightFt}' H ·{" "}
               {planSegmentLengths(fence.points, false).map(formatPlanLength).join(" · ")} ·{" "}
               {layout.terminalPosts} terminal + {layout.linePosts} line posts (max 10' on
-              center) · {layout.topRailPieces}× 21' top rail
+              center)
+              {layout.gateCount > 0
+                ? ` · ${layout.gateCount} gate${layout.gateCount > 1 ? "s" : ""} + ${layout.gatePosts} gate posts`
+                : ""}{" "}
+              · {layout.topRailPieces}× 21' top rail
             </li>
           );
         })}

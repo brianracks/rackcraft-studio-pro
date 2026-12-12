@@ -33,7 +33,9 @@ import {
   FENCE_DEFAULT_HEIGHT_FT,
   FENCE_HEIGHT_OPTIONS,
   fenceLayout,
+  hitChainLinkGate,
   hitChainLinkSegment,
+  resolvedGates,
   normalizeFenceHeight,
 } from "@/lib/rack/chain-link";
 import { calculateCapacity } from "@/lib/rack/geometry";
@@ -169,6 +171,7 @@ export function FloorPlanView() {
   const deleteSelectedItems = useRackStore((s) => s.deleteSelectedItems);
   const cycleMeasurementsMode = useRackStore((s) => s.cycleMeasurementsMode);
   const addSafetyBarrier = useRackStore((s) => s.addSafetyBarrier);
+  const addChainLinkGate = useRackStore((s) => s.addChainLinkGate);
   const capacity = calculateCapacity(groups, activeId);
 
   function redraw() {
@@ -418,6 +421,12 @@ export function FloorPlanView() {
         const origin = state.facility.chainLinkFences?.find((fence) => fence.id === item.fenceId)
           ?.points[0];
         if (origin) starts.push({ item, xFt: origin.xFt, yFt: origin.yFt });
+      } else if (item.type === "gate") {
+        const fence = state.facility.chainLinkFences?.find((entry) => entry.id === item.fenceId);
+        const gate = fence
+          ? resolvedGates(fence).find((entry) => entry.gate.id === item.gateId)
+          : null;
+        if (gate) starts.push({ item, xFt: gate.center.xFt, yFt: gate.center.yFt });
       }
     }
     return starts;
@@ -470,6 +479,8 @@ export function FloorPlanView() {
   ): FloorPlanItem | null {
     const facility = useRackStore.getState().facility;
     const tolerance = wallHitToleranceFt(scale, coarsePointer(pointerType));
+    const gateHit = hitChainLinkGate(ft, facility.chainLinkFences ?? [], tolerance);
+    if (gateHit) return { type: "gate", fenceId: gateHit.fenceId, gateId: gateHit.gateId };
     const hit = hitWallSegment(ft, facility, tolerance);
     const fenceHit = hitChainLinkSegment(ft, facility.chainLinkFences ?? [], tolerance);
     if (fenceHit && (!hit || fenceHit.distanceFt < hit.distanceFt)) {
@@ -915,13 +926,19 @@ export function FloorPlanView() {
   const wallOnly = selected.length > 0 && wallCount === selected.length;
   const fenceOnly =
     selected.length > 0 && selected.every((item) => item.type === "fence");
+  const gateOnly =
+    selected.length > 0 && selected.every((item) => item.type === "gate");
+  const selectedFenceItem =
+    selected.length === 1 && selected[0].type === "fence" ? selected[0] : null;
   const deleteLabel = wallOnly
     ? wallCount > 1
       ? "Delete walls"
       : "Delete wall"
     : fenceOnly
       ? "Delete fence"
-      : "Delete";
+      : gateOnly
+        ? "Delete gate"
+        : "Delete";
 
   const selectedMeta = (() => {
     if (selected.length === 0) return null;
@@ -931,12 +948,14 @@ export function FloorPlanView() {
       const feats = selected.filter((i) => i.type === "feature").length;
       const walls = selected.filter((i) => i.type === "wall" || i.type === "outline").length;
       const fences = selected.filter((i) => i.type === "fence").length;
+      const gates = selected.filter((i) => i.type === "gate").length;
       const parts = [];
       if (racks) parts.push(`${racks} row${racks > 1 ? "s" : ""}`);
       if (bars) parts.push(`${bars} barrier${bars > 1 ? "s" : ""}`);
       if (feats) parts.push(`${feats} feature${feats > 1 ? "s" : ""}`);
       if (walls) parts.push(`${walls} wall${walls > 1 ? "s" : ""}`);
       if (fences) parts.push(`${fences} fence segment${fences > 1 ? "s" : ""}`);
+      if (gates) parts.push(`${gates} gate${gates > 1 ? "s" : ""}`);
       return parts.join(" + ") || `${selected.length} items selected`;
     }
     const item = selected[0];
@@ -956,8 +975,16 @@ export function FloorPlanView() {
     if (item.type === "fence") {
       const fence = (facility.chainLinkFences ?? []).find((entry) => entry.id === item.fenceId);
       if (!fence) return null;
-      const layout = fenceLayout(fence.points);
-      return `Chain-link fence · ${normalizeFenceHeight(fence.heightFt)}' H · ${formatPlanLength(layout.lengthFt)} · ${layout.terminalPosts + layout.linePosts} posts`;
+      const layout = fenceLayout(fence.points, fence.gates ?? []);
+      return `Chain-link fence · ${normalizeFenceHeight(fence.heightFt)}' H · ${formatPlanLength(layout.lengthFt)} · ${layout.terminalPosts + layout.linePosts + layout.gatePosts} posts`;
+    }
+    if (item.type === "gate") {
+      const fence = (facility.chainLinkFences ?? []).find((entry) => entry.id === item.fenceId);
+      const gate = fence
+        ? resolvedGates(fence).find((entry) => entry.gate.id === item.gateId)
+        : null;
+      if (!fence || !gate) return null;
+      return `Gate ${gate.widthFt}'${gate.widthFt >= 10 ? " double" : ""} swing · ${normalizeFenceHeight(fence.heightFt)}' H fence`;
     }
     const el = safety[item.safetyIndex];
     if (!el) return null;
@@ -1227,6 +1254,7 @@ export function FloorPlanView() {
             <span className="font-semibold text-accent">Selected {selectedMeta}</span>
             {selected.length === 1 &&
             (selected[0].type === "fence" ||
+              selected[0].type === "gate" ||
               (selected[0].type === "safety" &&
                 safety[selected[0].safetyIndex]?.type !== "bollard")) ? (
               <span className="w-full text-[11px] text-muted lg:hidden">
@@ -1244,8 +1272,24 @@ export function FloorPlanView() {
             ) : null}
             {selected.length === 1 && selected[0].type === "fence" ? (
               <div className="hidden lg:block">
-                <ChainLinkFields fenceId={selected[0].fenceId} />
+                <ChainLinkFields fenceId={selected[0].fenceId} segment={selected[0].segment} />
               </div>
+            ) : null}
+            {selected.length === 1 && selected[0].type === "gate" ? (
+              <div className="hidden lg:block">
+                <ChainLinkFields fenceId={selected[0].fenceId} gateId={selected[0].gateId} />
+              </div>
+            ) : null}
+            {selectedFenceItem ? (
+              <button
+                type="button"
+                onClick={() =>
+                  addChainLinkGate(selectedFenceItem.fenceId, selectedFenceItem.segment)
+                }
+                className="inline-flex h-11 items-center rounded-md border border-teal-700/50 bg-surface px-3 font-semibold text-teal-700"
+              >
+                + Gate
+              </button>
             ) : null}
             <button
               type="button"

@@ -61,6 +61,9 @@ export function sameFloorPlanItem(a: FloorPlanItem, b: FloorPlanItem): boolean {
   if (a.type === "fence" && b.type === "fence") {
     return a.fenceId === b.fenceId && a.segment === b.segment;
   }
+  if (a.type === "gate" && b.type === "gate") {
+    return a.fenceId === b.fenceId && a.gateId === b.gateId;
+  }
   if (a.type === "outline" && b.type === "outline") {
     return a.segment === b.segment;
   }

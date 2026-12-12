@@ -475,10 +475,16 @@ export function Sidebar() {
           </div>
           <p className="text-xs text-muted">
             Chain-link fence: use <span className="font-semibold">Draw fence</span> on the floor
-            plan, then select it here to set height (4'–12'). Posts count every 10' max.
+            plan, then select it here to set height (4'–12') and add gates. Posts count every 10' max.
           </p>
           {selectedItems.length === 1 && selectedItems[0].type === "fence" ? (
-            <ChainLinkFields fenceId={selectedItems[0].fenceId} />
+            <ChainLinkFields
+              fenceId={selectedItems[0].fenceId}
+              segment={selectedItems[0].segment}
+            />
+          ) : null}
+          {selectedItems.length === 1 && selectedItems[0].type === "gate" ? (
+            <ChainLinkFields fenceId={selectedItems[0].fenceId} gateId={selectedItems[0].gateId} />
           ) : null}
           {(() => {
             if (selectedItems.length !== 1 || selectedItems[0].type !== "safety") return null;

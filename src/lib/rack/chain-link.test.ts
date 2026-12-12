@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  clampGateOffset,
   fenceBomTotals,
   fenceLayout,
+  gateBomTotals,
+  hitChainLinkGate,
   hitChainLinkSegment,
   normalizeFenceHeight,
+  normalizeGateWidth,
+  resolvedGates,
   sanitizeChainLinkFences,
 } from "./chain-link.ts";
+import { deleteWallSegments } from "./plan-draw.ts";
 import { computeBom } from "./bom.ts";
 
 const pt = (xFt: number, yFt: number) => ({ xFt, yFt });
@@ -97,5 +103,143 @@ describe("chain-link fence BOM", () => {
     assert.equal(byKey.get("clLinePost")?.qty, 2);
     assert.equal(byKey.get("clTerminalPost")?.qty, 2);
     assert.equal(byKey.get("clTopRail")?.qty, 2);
+  });
+});
+
+describe("chain-link gates", () => {
+  const gate = (segment: number, offsetFt: number, widthFt = 6) => ({
+    id: `g${segment}-${offsetFt}`,
+    segment,
+    offsetFt,
+    widthFt,
+  });
+
+  it("gate posts frame the opening and fabric/top rail deduct the width", () => {
+    // 30 ft run, 6 ft gate centered at 15: stretches 12 + 12, each 1 line post.
+    const layout = fenceLayout([pt(0, 0), pt(30, 0)], [gate(0, 15)]);
+    assert.equal(layout.gateCount, 1);
+    assert.equal(layout.gatePosts, 2);
+    assert.equal(layout.terminalPosts, 2);
+    assert.equal(layout.linePosts, 2);
+    assert.equal(layout.fabricLengthFt, 24);
+    assert.equal(layout.topRailPieces, 2); // ceil(24/21)
+    const gateXs = layout.posts
+      .filter((p) => p.kind === "gate")
+      .map((p) => p.point.xFt)
+      .sort((a, b) => a - b);
+    assert.deepEqual(gateXs, [12, 18]);
+  });
+
+  it("a line post that would fall in the opening is replaced by gate posts", () => {
+    // 20 ft run normally has 1 line post at 10; a centered 6 ft gate removes it.
+    const plain = fenceLayout([pt(0, 0), pt(20, 0)]);
+    assert.equal(plain.linePosts, 1);
+    const withGate = fenceLayout([pt(0, 0), pt(20, 0)], [gate(0, 10)]);
+    assert.equal(withGate.linePosts, 0); // stretches 7 + 7 need none
+    assert.equal(withGate.gatePosts, 2);
+    assert.equal(withGate.fabricLengthFt, 14);
+    assert.equal(withGate.topRailPieces, 1);
+  });
+
+  it("gate at a corner shares the terminal post", () => {
+    const layout = fenceLayout([pt(0, 0), pt(20, 0)], [gate(0, 3)]);
+    assert.equal(layout.gatePosts, 1); // only the far side is a new post
+    assert.equal(layout.terminalPosts, 2);
+  });
+
+  it("width snaps to standard sizes and offset clamps inside the segment", () => {
+    assert.equal(normalizeGateWidth(5), 4);
+    assert.equal(normalizeGateWidth(7), 6);
+    assert.equal(normalizeGateWidth(11), 10);
+    assert.equal(normalizeGateWidth(Number.NaN), 6);
+    assert.equal(clampGateOffset(-5, 6, 20), 3);
+    assert.equal(clampGateOffset(99, 6, 20), 17);
+    assert.equal(clampGateOffset(Number.NaN, 6, 20), 10);
+    const fence = { id: "f", points: [pt(0, 0), pt(20, 0)], heightFt: 8, gates: [gate(0, 99, 10)] };
+    const resolved = resolvedGates(fence)[0];
+    assert.equal(resolved.offsetFt, 15);
+    assert.equal(resolved.startFt, 10);
+    assert.equal(resolved.endFt, 20);
+  });
+
+  it("sanitize keeps valid gates, clamps them, drops junk", () => {
+    const fences = sanitizeChainLinkFences([
+      {
+        id: "a",
+        points: [pt(0, 0), pt(20, 0)],
+        heightFt: 8,
+        gates: [
+          { id: "g1", segment: 0, offsetFt: 500, widthFt: 7 },
+          { id: "g1", segment: 0, offsetFt: 5, widthFt: 4 },
+          { id: "g2", segment: 9, offsetFt: 5, widthFt: 4 },
+          { id: "", segment: 0, offsetFt: 5, widthFt: 4 },
+          "nope",
+        ],
+      },
+    ]);
+    assert.equal(fences[0].gates?.length, 1);
+    assert.equal(fences[0].gates?.[0].widthFt, 6);
+    assert.equal(fences[0].gates?.[0].offsetFt, 17);
+  });
+
+  it("hit test finds the gate before the fence segment", () => {
+    const fences = [
+      { id: "f1", points: [pt(0, 0), pt(30, 0)], heightFt: 8, gates: [gate(0, 15)] },
+    ];
+    assert.equal(hitChainLinkGate(pt(15, 0.4), fences, 1)?.gateId, "g0-15");
+    assert.equal(hitChainLinkGate(pt(2, 0.4), fences, 1), null);
+  });
+
+  it("BOM: gate leaf, gate posts, hardware; fabric deducted", () => {
+    const fences = [
+      { id: "a", points: [pt(0, 0), pt(30, 0)], heightFt: 8, gates: [gate(0, 15, 6)] },
+      { id: "b", points: [pt(0, 5), pt(40, 5)], heightFt: 8, gates: [gate(0, 20, 10)] },
+    ];
+    const totals = fenceBomTotals(fences);
+    assert.equal(totals[0].fabricLf, 24 + 30);
+    assert.equal(totals[0].gatePosts, 4);
+    assert.equal(totals[0].gateCount, 2);
+    assert.deepEqual(gateBomTotals(fences), [
+      { widthFt: 6, heightFt: 8, count: 1 },
+      { widthFt: 10, heightFt: 8, count: 1 },
+    ]);
+    const { lines } = computeBom([], [], [], fences);
+    const byKey = new Map<string, number>();
+    for (const line of lines) byKey.set(line.partKey, (byKey.get(line.partKey) ?? 0) + line.qty);
+    assert.equal(byKey.get("clGate"), 2);
+    assert.equal(byKey.get("clGatePost"), 4);
+    assert.equal(byKey.get("clGateHardware"), 2);
+    assert.equal(byKey.get("clFabric"), 54);
+    const double = lines.find((l) => l.partKey === "clGate" && /double/.test(l.description));
+    assert.ok(double);
+  });
+
+  it("deleting a fence segment drops its gate and re-indexes later gates", () => {
+    const facility = {
+      widthFt: 100,
+      lengthFt: 100,
+      aisleWidthFt: 12,
+      chainLinkFences: [
+        {
+          id: "f1",
+          points: [pt(0, 0), pt(20, 0), pt(40, 0), pt(60, 0)],
+          heightFt: 8,
+          gates: [gate(0, 10), gate(2, 10, 4)],
+        },
+      ],
+    };
+    const next = deleteWallSegments(facility, [{ type: "fence", fenceId: "f1", segment: 1 }]);
+    const fences = next.chainLinkFences ?? [];
+    assert.equal(fences.length, 2);
+    assert.equal(fences[0].gates?.length, 1);
+    assert.equal(fences[0].gates?.[0].segment, 0);
+    assert.equal(fences[1].gates?.length, 1);
+    assert.equal(fences[1].gates?.[0].segment, 0); // was segment 2, now first in its chain
+    // Deleting the gate itself leaves the fence intact.
+    const noGate = deleteWallSegments(facility, [
+      { type: "gate", fenceId: "f1", gateId: "g0-10" },
+    ]);
+    assert.equal(noGate.chainLinkFences?.[0].gates?.length, 1);
+    assert.equal(noGate.chainLinkFences?.[0].points.length, 4);
   });
 });
