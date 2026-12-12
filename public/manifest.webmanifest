@@ -1,0 +1,16 @@
+{
+  "name": "RackCraft Studio Pro",
+  "short_name": "RackCraft Pro",
+  "description": "Pallet rack elevation, floor plan, 3D studio, safety checks, and BOM quoting.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0c1014",
+  "theme_color": "#0c1014",
+  "icons": [
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

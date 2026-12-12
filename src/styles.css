@@ -1,0 +1,157 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --color-background: #0c1014;
+  --color-foreground: #e8edf2;
+  --color-surface: #12181e;
+  --color-surface-elevated: #181f27;
+  --color-surface-subtle: #1e2730;
+  --color-muted: #8b98a5;
+  --color-muted-foreground: #8b98a5;
+  --color-border: #2a343e;
+  --color-ring: #3d9a5f;
+  --color-accent: #2d8a4e;
+  --color-accent-foreground: #f3fff6;
+  --color-paper: #e8eef4;
+  --color-paper-ink: #0f1720;
+  --color-brand: #2563eb;
+  --color-danger: #e11d48;
+  --color-warn: #d97706;
+  --color-beam: #e65100;
+
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius: 8px;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html,
+  body {
+    height: 100%;
+    background: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.custom-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--color-foreground) 18%, transparent);
+  border-radius: 99px;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    height: auto !important;
+  }
+  canvas {
+    max-width: 100% !important;
+    page-break-inside: avoid;
+  }
+}
+
+/* --- Mobile / PWA base ---------------------------------------------------- */
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    /* App shell owns scrolling per-view; stop rubber-band chaining to the page. */
+    overscroll-behavior: none;
+  }
+  button,
+  [role="button"],
+  a,
+  label {
+    /* No 300ms tap delay / double-tap zoom on controls. */
+    touch-action: manipulation;
+  }
+  @media (max-width: 639px) {
+    /* 16px form text prevents iOS Safari auto-zoom on focus. */
+    input,
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
+}
+
+/* Bottom tab bar (phones/tablets) clears the home indicator. */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Keep toasts above the mobile bottom tab bar. */
+@media (max-width: 1023px) {
+  [data-sonner-toaster][data-y-position="bottom"] {
+    bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+
+/* Sheet / modal entrance (replaces the inert animate-in utility). */
+@keyframes sheet-up {
+  from { transform: translateY(2rem); opacity: 0.6; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes sheet-in-left {
+  from { transform: translateX(-1.5rem); opacity: 0.6; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.animate-sheet-up { animation: sheet-up 180ms ease-out; }
+.animate-fade-in { animation: fade-in 150ms ease-out; }
+@media (min-width: 640px) {
+  .animate-sheet-up { animation: sheet-in-left 180ms ease-out; }
+  .animate-modal-in { animation: fade-in 150ms ease-out; }
+}
