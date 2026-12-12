@@ -220,6 +220,47 @@ export function fenceLayout(points: PlanPoint[], gates: ChainLinkGate[] = []): F
   };
 }
 
+export interface FenceFabricSpan {
+  a: PlanPoint;
+  b: PlanPoint;
+  lengthFt: number;
+  /** Segment direction, radians in plan coordinates. */
+  angleRad: number;
+}
+
+/**
+ * Solid fabric stretches of a fence run: every segment minus its merged
+ * gate openings. The 3D view renders one fabric panel + top rail per span,
+ * so the gate opening stays open.
+ */
+export function fenceFabricSpans(fence: ChainLinkFence): FenceFabricSpan[] {
+  const spans: FenceFabricSpan[] = [];
+  const gates = resolvedGates(fence);
+  for (let i = 0; i + 1 < fence.points.length; i++) {
+    const a = fence.points[i];
+    const b = fence.points[i + 1];
+    const segLen = dist(a, b);
+    if (segLen <= 0) continue;
+    const angleRad = Math.atan2(b.yFt - a.yFt, b.xFt - a.xFt);
+    let cursor = 0;
+    const stretches: Opening[] = [];
+    for (const opening of mergedOpenings(gates, i)) {
+      if (opening.startFt > cursor) stretches.push({ startFt: cursor, endFt: opening.startFt });
+      cursor = Math.max(cursor, opening.endFt);
+    }
+    if (cursor < segLen) stretches.push({ startFt: cursor, endFt: segLen });
+    for (const stretch of stretches) {
+      spans.push({
+        a: lerp(a, b, stretch.startFt / segLen),
+        b: lerp(a, b, stretch.endFt / segLen),
+        lengthFt: stretch.endFt - stretch.startFt,
+        angleRad,
+      });
+    }
+  }
+  return spans;
+}
+
 export interface FenceBomTotals {
   heightFt: number;
   /** Fabric quantity: linear feet at this height, gates deducted, rounded up. */

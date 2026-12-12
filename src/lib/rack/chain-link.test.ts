@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   clampGateOffset,
   fenceBomTotals,
+  fenceFabricSpans,
   fenceLayout,
   gateBomTotals,
   hitChainLinkGate,
@@ -241,5 +242,44 @@ describe("chain-link gates", () => {
     ]);
     assert.equal(noGate.chainLinkFences?.[0].gates?.length, 1);
     assert.equal(noGate.chainLinkFences?.[0].points.length, 4);
+  });
+});
+
+describe("chain-link fabric spans (3D)", () => {
+  it("no gate: one span per segment, full length", () => {
+    const spans = fenceFabricSpans({
+      id: "f1",
+      points: [pt(0, 0), pt(30, 0), pt(30, 20)],
+      heightFt: 8,
+    });
+    assert.equal(spans.length, 2);
+    assert.equal(spans[0].lengthFt, 30);
+    assert.equal(spans[1].lengthFt, 20);
+  });
+
+  it("gate cuts its opening out of the fabric", () => {
+    const spans = fenceFabricSpans({
+      id: "f1",
+      points: [pt(0, 0), pt(40, 0)],
+      heightFt: 8,
+      gates: [{ id: "g1", segment: 0, offsetFt: 20, widthFt: 6 }],
+    });
+    assert.equal(spans.length, 2);
+    assert.equal(spans[0].lengthFt, 17);
+    assert.equal(spans[1].lengthFt, 17);
+    assert.equal(spans[0].b.xFt, 17);
+    assert.equal(spans[1].a.xFt, 23);
+  });
+
+  it("gate at the run end leaves a single span", () => {
+    const spans = fenceFabricSpans({
+      id: "f1",
+      points: [pt(0, 0), pt(40, 0)],
+      heightFt: 8,
+      gates: [{ id: "g1", segment: 0, offsetFt: 2, widthFt: 4 }],
+    });
+    assert.equal(spans.length, 1);
+    assert.equal(spans[0].lengthFt, 36);
+    assert.equal(spans[0].a.xFt, 4);
   });
 });
