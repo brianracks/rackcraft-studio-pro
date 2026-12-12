@@ -155,7 +155,7 @@ export function drawElevation(
   ctx.fillStyle = "#0f1720";
   ctx.font = "700 12px 'Source Sans 3', sans-serif";
   ctx.textAlign = "left";
-  ctx.fillText("SOURCE 4 INDUSTRIES  ·  RACKCRAFT", 12, 18);
+  ctx.fillText("RACKCRAFT STUDIO PRO", 12, 18);
   ctx.font = "500 11px 'Source Code Pro', monospace";
   ctx.fillStyle = "#64748b";
   ctx.fillText(`${group.manufacturer}  ·  ${group.basePlate}  ·  1-bay profile`, 12, 34);
@@ -415,8 +415,60 @@ export interface BayHit {
 
 export interface RowElevationDraw extends ElevationDraw {
   bayHits: BayHit[];
-  /** Bays drawn (the whole row fits the canvas width). */
   visibleBays: number;
+  /** Full content width in px (canvas may extend past the viewport). */
+  contentWidth: number;
+  /** Bay span x positions in canvas px, left to right (length = bays + 1). */
+  postXs: number[];
+}
+
+export type ElevationZoomMode = "bay" | "fit";
+
+export interface RowElevationMetrics {
+  scale: number;
+  contentWidth: number;
+  /** Left edge of bay 1 in canvas px. */
+  frontX: number;
+  rowIn: number;
+  bayLengths: number[];
+}
+
+/**
+ * Scale/content width for a row elevation. "bay" mode uses the single-bay
+ * scale (one default-length bay fills the viewport width, capped by height)
+ * so connected bays run off the right edge and scroll; "fit" scales the
+ * whole row into the viewport.
+ */
+export function rowElevationMetrics(opts: {
+  viewportWidth: number;
+  height: number;
+  group: ConfigGroup;
+  rowIndex: number;
+  showDimensions: boolean;
+  mode: ElevationZoomMode;
+}): RowElevationMetrics {
+  const { viewportWidth, height, group, rowIndex, showDimensions, mode } = opts;
+  const bays = Array.from({ length: Math.max(1, group.baysPerRow) }, (_, b) =>
+    resolveBay(group, rowIndex, b),
+  );
+  const bayLengths = bays.map((b) => b.beamLength);
+  const rowIn = bayLengths.reduce((sum, len) => sum + len, 0);
+  const upright = Math.max(1, group.uprightHeight);
+  const depth = Math.max(1, group.uprightDepth);
+  const wide = viewportWidth >= 900;
+  const header = 42;
+  const caption = 30;
+  const pad = viewportWidth < 720 ? 6 : 18;
+  const dim = showDimensions ? 26 : 4;
+  const gap = wide && mode === "fit" ? 44 : 0;
+  const sideIn = wide && mode === "fit" ? depth : 0;
+  const scaleH = Math.max(1, height - header - caption - 8) / upright;
+  const refIn = mode === "fit" ? sideIn + rowIn : Math.max(1, group.beamLength);
+  const scaleW = Math.max(1, viewportWidth - pad * 2 - dim - gap) / Math.max(1, refIn);
+  const scale = Math.max(0.05, Math.min(scaleW, scaleH));
+  const frontX = pad + dim + sideIn * scale + gap;
+  const contentWidth = mode === "fit" ? viewportWidth : Math.max(viewportWidth, frontX + rowIn * scale + pad + 8);
+  return { scale, contentWidth, frontX, rowIn, bayLengths };
 }
 
 /**
@@ -435,9 +487,14 @@ export function drawRowElevation(
     showLabels: boolean;
     selectedBay?: number;
     selectedBeamIdx?: number | null;
+    /** Visible viewport width; canvas `width` may be wider in bay mode. */
+    viewportWidth?: number;
+    mode?: ElevationZoomMode;
   },
 ): RowElevationDraw {
   const { width, height, group, rowIndex, showDimensions, showLabels } = opts;
+  const viewportWidth = opts.viewportWidth ?? width;
+  const mode = opts.mode ?? "fit";
   const selectedBay = opts.selectedBay ?? 0;
   const selectedBeamIdx = opts.selectedBeamIdx ?? null;
   const hits: BeamHit[] = [];
@@ -449,26 +506,20 @@ export function drawRowElevation(
   const bays = Array.from({ length: Math.max(1, group.baysPerRow) }, (_, b) =>
     resolveBay(group, rowIndex, b),
   );
-  const rowIn = bays.reduce((sum, bay) => sum + bay.beamLength, 0);
+  const metrics = rowElevationMetrics({ viewportWidth, height, group, rowIndex, showDimensions, mode });
+  const rowIn = metrics.rowIn;
   const upright = Math.max(1, group.uprightHeight);
   const depth = Math.max(1, group.uprightDepth);
-  const wide = width >= 900;
+  const wide = viewportWidth >= 900 && mode === "fit";
   const header = 42;
   const caption = 30;
-  const pad = width < 720 ? 6 : 18;
-  const dim = showDimensions ? 26 : 4;
-  const gap = wide ? 44 : 0;
-  const sideIn = wide ? depth : 0;
-  const scaleW = Math.max(1, width - pad * 2 - dim - gap) / Math.max(1, sideIn + rowIn);
-  const scaleH = Math.max(1, height - header - caption - 8) / upright;
-  const scale = Math.max(0.05, Math.min(scaleW, scaleH));
+  const scale = metrics.scale;
   const uprightPxH = upright * scale;
-  const sideW = sideIn * scale;
+  const sideW = wide ? depth * scale : 0;
   const rowW = rowIn * scale;
-  const contentW = dim + sideW + gap + rowW;
-  const startX = Math.max(pad + dim, (width - contentW) / 2 + dim);
+  const frontX = metrics.frontX;
+  const startX = frontX - sideW - (wide ? 44 : 0);
   const sideX = startX;
-  const frontX = startX + sideW + gap;
   const block = uprightPxH + caption;
   const region = Math.max(block, height - header);
   const groundY = header + (region - block) / 2 + uprightPxH;
@@ -477,11 +528,11 @@ export function drawRowElevation(
   ctx.fillStyle = "#0f1720";
   ctx.font = "700 12px 'Source Sans 3', sans-serif";
   ctx.textAlign = "left";
-  ctx.fillText("SOURCE 4 INDUSTRIES  ·  RACKCRAFT", 12, 18);
+  ctx.fillText("RACKCRAFT STUDIO PRO", 12, 18);
   ctx.font = "500 11px 'Source Code Pro', monospace";
   ctx.fillStyle = "#64748b";
   ctx.fillText(
-    width < 720
+    viewportWidth < 720
       ? `${group.manufacturer}  ·  Row ${rowIndex + 1} of ${group.numRows}  ·  ${bays.length} bays  ·  ${Math.round(rowIn / 12)} ft`
       : `${group.manufacturer}  ·  ${group.basePlate}  ·  Row ${rowIndex + 1} of ${group.numRows}  ·  ${bays.length} bays  ·  ${Math.round(rowIn / 12)} ft row`,
     12,
@@ -634,5 +685,5 @@ export function drawRowElevation(
     ctx.restore();
   }
 
-  return { hits, bayHits, scale, visibleBays: bays.length };
+  return { hits, bayHits, scale, visibleBays: bays.length, contentWidth: metrics.contentWidth, postXs };
 }

@@ -15,7 +15,7 @@ import {
 } from "./chain-link";
 import { normalizeRailLength, normalizeSectionCount, normalizeTurns } from "./guard-rail";
 import { colorForIndex, ensureRowLayouts, hydrateGroup, nextGroupId } from "./geometry";
-import { bayKey, resolveBay, sanitizeBayOverrides } from "./bay-config";
+import { bayKey, mutateBayLevels, patchBays, resolveBay, sanitizeBayOverrides, type BayScope } from "./bay-config";
 import { sameFloorPlanItem } from "./plan-select";
 import { newManualBomLine, sanitizeManualBomLines } from "./manual-bom";
 import { deleteWallSegments, sanitizeFacility, sanitizeOutline } from "./plan-draw";
@@ -142,9 +142,9 @@ interface RackActions {
     patch: { beamLength?: number; faceHeight?: string },
     scope?: "bay" | "row",
   ) => void;
-  addBayBeamLevel: (rowIndex: number, bayIndex: number) => void;
-  removeBayBeamLevel: (rowIndex: number, bayIndex: number, idx: number) => void;
-  nudgeBayBeamLevel: (rowIndex: number, bayIndex: number, idx: number, deltaInches: number) => void;
+  addBayBeamLevel: (rowIndex: number, bayIndex: number, scope?: BayScope) => void;
+  removeBayBeamLevel: (rowIndex: number, bayIndex: number, idx: number, scope?: BayScope) => void;
+  nudgeBayBeamLevel: (rowIndex: number, bayIndex: number, idx: number, deltaInches: number, scope?: BayScope) => void;
   setShowDimensions: (v: boolean) => void;
   setShowLabels: (v: boolean) => void;
   setShowPallets: (v: boolean) => void;
@@ -1049,103 +1049,71 @@ export const useRackStore = create<RackStore>()(
       patchBay: (rowIndex, bayIndex, patch, scope = "bay") => {
         const { groups, activeGroupId } = get();
         setDesign({
-          groups: groups.map((g) => {
-            if (g.id !== activeGroupId) return g;
-            const overrides = { ...(g.bayOverrides ?? {}) };
-            const targets =
-              scope === "row"
-                ? Array.from({ length: Math.max(1, g.baysPerRow) }, (_, b) => b)
-                : [bayIndex];
-            for (const b of targets) {
-              const resolved = resolveBay(g, rowIndex, b);
-              const next = { ...(overrides[bayKey(rowIndex, b)] ?? {}) };
-              if (patch.beamLength !== undefined) next.beamLength = patch.beamLength;
-              if (patch.faceHeight !== undefined) {
-                next.beamLevels = resolved.beamLevels.map((lvl) => ({
-                  ...lvl,
-                  faceHeight: patch.faceHeight as string,
-                }));
-              }
-              overrides[bayKey(rowIndex, b)] = next;
-            }
-            return { ...g, bayOverrides: sanitizeBayOverrides({ ...g, bayOverrides: overrides }) };
-          }),
+          groups: groups.map((g) =>
+            g.id !== activeGroupId ? g : { ...g, bayOverrides: patchBays(g, rowIndex, bayIndex, patch, scope) },
+          ),
         });
       },
 
-      addBayBeamLevel: (rowIndex, bayIndex) => {
+      addBayBeamLevel: (rowIndex, bayIndex, scope = "bay") => {
         const { groups, activeGroupId } = get();
         setDesign({
           groups: groups.map((g) => {
             if (g.id !== activeGroupId) return g;
-            const resolved = resolveBay(g, rowIndex, bayIndex);
-            if (resolved.beamLevels.length >= 8) return g;
-            const last = resolved.beamLevels[resolved.beamLevels.length - 1];
-            const height = Math.min(g.uprightHeight - 12, (last?.height ?? 0) + 48);
-            const overrides = {
-              ...(g.bayOverrides ?? {}),
-              [bayKey(rowIndex, bayIndex)]: {
-                ...(g.bayOverrides?.[bayKey(rowIndex, bayIndex)] ?? {}),
-                beamLevels: [
-                  ...resolved.beamLevels,
+            return {
+              ...g,
+              bayOverrides: mutateBayLevels(g, rowIndex, bayIndex, scope, (levels) => {
+                if (levels.length >= 8) return undefined;
+                const last = levels[levels.length - 1];
+                const height = Math.min(g.uprightHeight - 12, (last?.height ?? 0) + 48);
+                return [
+                  ...levels,
                   {
                     height,
                     faceHeight: last?.faceHeight ?? '5"',
                     pinType: last?.pinType ?? "4P",
-                    description: `Level ${resolved.beamLevels.length + 1}`,
+                    description: `Level ${levels.length + 1}`,
                   },
-                ],
-              },
+                ];
+              }),
             };
-            return { ...g, bayOverrides: sanitizeBayOverrides({ ...g, bayOverrides: overrides }) };
           }),
         });
       },
 
-      removeBayBeamLevel: (rowIndex, bayIndex, idx) => {
+      removeBayBeamLevel: (rowIndex, bayIndex, idx, scope = "bay") => {
         const { groups, activeGroupId, selectedBeamLevelIdx } = get();
         setDesign({
           groups: groups.map((g) => {
             if (g.id !== activeGroupId) return g;
-            const resolved = resolveBay(g, rowIndex, bayIndex);
-            if (resolved.beamLevels.length <= 1 || !resolved.beamLevels[idx]) return g;
-            const overrides = {
-              ...(g.bayOverrides ?? {}),
-              [bayKey(rowIndex, bayIndex)]: {
-                ...(g.bayOverrides?.[bayKey(rowIndex, bayIndex)] ?? {}),
-                beamLevels: resolved.beamLevels.filter((_, i) => i !== idx),
-              },
+            return {
+              ...g,
+              bayOverrides: mutateBayLevels(g, rowIndex, bayIndex, scope, (levels) =>
+                levels.length <= 1 || !levels[idx] ? undefined : levels.filter((_, i) => i !== idx),
+              ),
             };
-            return { ...g, bayOverrides: sanitizeBayOverrides({ ...g, bayOverrides: overrides }) };
           }),
           selectedBeamLevelIdx: selectedBeamLevelIdx === idx ? null : selectedBeamLevelIdx,
         });
       },
 
-      nudgeBayBeamLevel: (rowIndex, bayIndex, idx, deltaInches) => {
+      nudgeBayBeamLevel: (rowIndex, bayIndex, idx, deltaInches, scope = "bay") => {
         const { groups, activeGroupId } = get();
         setDesign({
           groups: groups.map((g) => {
             if (g.id !== activeGroupId) return g;
-            const resolved = resolveBay(g, rowIndex, bayIndex);
-            const current = resolved.beamLevels[idx]?.height;
-            if (current === undefined) return g;
-            const prev = idx === 0 ? 12 : resolved.beamLevels[idx - 1].height + 6;
-            const nextLimit =
-              idx === resolved.beamLevels.length - 1
-                ? g.uprightHeight
-                : resolved.beamLevels[idx + 1].height - 6;
-            const height = evenBeamHeight(current, current + deltaInches, prev, nextLimit);
-            const overrides = {
-              ...(g.bayOverrides ?? {}),
-              [bayKey(rowIndex, bayIndex)]: {
-                ...(g.bayOverrides?.[bayKey(rowIndex, bayIndex)] ?? {}),
-                beamLevels: resolved.beamLevels.map((lvl, i) =>
-                  i === idx ? { ...lvl, height } : lvl,
-                ),
-              },
+            return {
+              ...g,
+              bayOverrides: mutateBayLevels(g, rowIndex, bayIndex, scope, (levels) => {
+                const current = levels[idx]?.height;
+                if (current === undefined) return undefined;
+                const prev = idx === 0 ? 12 : levels[idx - 1].height + 6;
+                const nextLimit =
+                  idx === levels.length - 1 ? g.uprightHeight : levels[idx + 1].height - 6;
+                const height = evenBeamHeight(current, current + deltaInches, prev, nextLimit);
+                return levels.map((lvl, i) => (i === idx ? { ...lvl, height } : lvl));
+              }),
             };
-            return { ...g, bayOverrides: sanitizeBayOverrides({ ...g, bayOverrides: overrides }) };
           }),
         });
       },
