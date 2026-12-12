@@ -1,0 +1,913 @@
+import { OrbitControls } from "@react-three/drei";
+import { Canvas, useThree } from "@react-three/fiber";
+import { Box, PackageOpen, RotateCcw } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import * as THREE from "three";
+import {
+  WALL_HEIGHT_IN,
+  exteriorWallSegments,
+  featureMetrics,
+  featureWallMount,
+  interiorWallSegments,
+  openingsOnSegment,
+  studioCamera,
+  wallCutPieces,
+  type WallSegment,
+} from "@/lib/rack/building-features";
+import { getRowMultiplicity, palletsPerBay, rowFootprint } from "@/lib/rack/geometry";
+import { guardRailPath } from "@/lib/rack/guard-rail";
+import { palletLoads } from "@/lib/rack/pallet-loads";
+import { useActiveGroup, useRackStore } from "@/lib/rack/store";
+import type { BuildingFeature, ConfigGroup, Facility, SafetyElement } from "@/lib/rack/types";
+
+type BoxItem = {
+  position: [number, number, number];
+  scale: [number, number, number];
+  lookAt?: [number, number, number];
+};
+
+const _dummy = new THREE.Object3D();
+
+function InstancedBoxes({
+  items,
+  color,
+  roughness = 0.45,
+  metalness = 0.18,
+}: {
+  items: BoxItem[];
+  color: string;
+  roughness?: number;
+  metalness?: number;
+}) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const invalidate = useThree((s) => s.invalidate);
+  useLayoutEffect(() => {
+    const mesh = ref.current;
+    if (!mesh) return;
+    items.forEach((item, i) => {
+      _dummy.position.set(...item.position);
+      _dummy.scale.set(...item.scale);
+      if (item.lookAt) {
+        _dummy.lookAt(item.lookAt[0], item.lookAt[1], item.lookAt[2]);
+      } else {
+        _dummy.quaternion.identity();
+      }
+      _dummy.updateMatrix();
+      mesh.setMatrixAt(i, _dummy.matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    invalidate();
+  }, [invalidate, items]);
+  if (items.length === 0) return null;
+  return (
+    <instancedMesh ref={ref} args={[undefined, undefined, items.length]}>
+      <boxGeometry args={[1, 1, 1]} />
+      <meshStandardMaterial color={color} roughness={roughness} metalness={metalness} />
+    </instancedMesh>
+  );
+}
+
+/**
+ * 5.5 in stringer pallet. Deck boards run across the width. Three 2x4-style
+ * stringers run front to back, with fork notches in the bottom edge.
+ * `baseY` is the floor or the top of the beam face.
+ */
+function addWoodPallet(
+  topBoards: BoxItem[],
+  bottomBoards: BoxItem[],
+  stringers: BoxItem[],
+  x: number,
+  baseY: number,
+  z: number,
+  width: number,
+  depth: number,
+) {
+  const topT = 0.65;
+  const botT = 0.65;
+  const stringerH = 4.2;
+  const notchH = 1.45;
+  const stringerT = 1.5;
+  const gap = 0.4;
+  const remain = Math.max(depth * 0.85, depth - 6 * gap);
+  const lead = remain * 0.16;
+  const inner = (remain - 2 * lead) / 5;
+  let zCursor = z - depth / 2;
+  for (const boardD of [lead, inner, inner, inner, inner, inner, lead]) {
+    topBoards.push({
+      position: [x, baseY + botT + stringerH + topT / 2, zCursor + boardD / 2],
+      scale: [width * 0.98, topT, boardD],
+    });
+    zCursor += boardD + gap;
+  }
+
+  const bottomD = Math.max(3.4, Math.min(5.5, depth * 0.12));
+  const bottomZ = [z - depth / 2 + bottomD / 2, z, z + depth / 2 - bottomD / 2];
+  for (const cz of bottomZ) {
+    bottomBoards.push({
+      position: [x, baseY + botT / 2, cz],
+      scale: [width * 0.98, botT, bottomD],
+    });
+  }
+
+  const inset = stringerT / 2 + 0.35;
+  for (const sx of [x - width / 2 + inset, x, x + width / 2 - inset]) {
+    stringers.push({
+      position: [sx, baseY + botT + notchH + (stringerH - notchH) / 2, z],
+      scale: [stringerT, stringerH - notchH, depth * 0.98],
+    });
+    for (const cz of bottomZ) {
+      stringers.push({
+        position: [sx, baseY + notchH / 2, cz],
+        scale: [stringerT, notchH, bottomD * 0.92],
+      });
+    }
+  }
+}
+
+function braceItem(
+  start: [number, number, number],
+  end: [number, number, number],
+  thickness = 1.45,
+): BoxItem {
+  const length = Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2]);
+  return {
+    position: [(start[0] + end[0]) / 2, (start[1] + end[1]) / 2, (start[2] + end[2]) / 2],
+    scale: [thickness, thickness, Math.max(0.1, length)],
+    lookAt: end,
+  };
+}
+
+function RackRow({ group, showPallets }: { group: ConfigGroup; showPallets: boolean }) {
+  const bayWidth = group.beamLength;
+  const uprightH = group.uprightHeight;
+  const depth = group.uprightDepth;
+  const colW = 3.4;
+  const flueGap = group.rowSpacerLength || 12;
+  const bays = group.baysPerRow;
+  const totalLen = bays * bayWidth;
+  const numSub = getRowMultiplicity(group);
+  const deckKind = (group.deckingType || "").toLowerCase();
+  const isWireDeck = deckKind.includes("wire") || deckKind.includes("mesh");
+  const isProDeck = deckKind.includes("prodeck") || deckKind.includes("punched");
+  const isWoodDeck = deckKind.includes("wood");
+  const isSupports = deckKind.includes("support");
+
+  const built = useMemo(() => {
+    const columns: BoxItem[] = [];
+    const braces: BoxItem[] = [];
+    const beams: BoxItem[] = [];
+    const wood: BoxItem[] = [];
+    const palletBoards: BoxItem[] = [];
+    const palletBottoms: BoxItem[] = [];
+    const palletStringers: BoxItem[] = [];
+    const cargo: BoxItem[] = [];
+    const boots: BoxItem[] = [];
+    const ends: BoxItem[] = [];
+    const channels: BoxItem[] = [];
+    const planks: BoxItem[] = [];
+    const slots: BoxItem[] = [];
+    const supports: BoxItem[] = [];
+    const wires: BoxItem[] = [];
+
+    for (let r = 0; r < numSub; r++) {
+      const totalDepth = numSub * depth + (numSub - 1) * flueGap;
+      const zOffset = r * (depth + flueGap) - totalDepth / 2 + depth / 2;
+      const pickZ = zOffset + depth / 2;
+      const rearZ = zOffset - depth / 2;
+      // One diagonal per panel (Z-brace). Odd sub-rows mirror so
+      // back-to-back frames read as / \ instead of //.
+      const mirrored = r % 2 === 1;
+      const zA = mirrored ? pickZ : rearZ;
+      const zB = mirrored ? rearZ : pickZ;
+
+      for (let b = 0; b <= bays; b++) {
+        const xPos = b * bayWidth - totalLen / 2;
+        const colXOffset = b === 0 ? -colW / 2 : b === bays ? colW / 2 : 0;
+        const x = xPos + colXOffset;
+        columns.push({
+          position: [x, uprightH / 2, pickZ],
+          scale: [colW, uprightH, colW],
+        });
+        columns.push({
+          position: [x, uprightH / 2, rearZ],
+          scale: [colW, uprightH, colW],
+        });
+        braces.push({
+          position: [x, 6, zOffset],
+          scale: [2, 1.55, depth],
+        });
+        braces.push({
+          position: [x, uprightH - 6, zOffset],
+          scale: [2, 1.55, depth],
+        });
+
+        if (group.hasColumnProtectors) {
+          boots.push({ position: [x, 6, pickZ], scale: [6, 12, 6] });
+          boots.push({ position: [x, 6, rearZ], scale: [6, 12, 6] });
+        }
+
+        const braceSpan = uprightH - 12;
+        const numPanels = Math.max(2, Math.round(uprightH / 48));
+        const panelH = braceSpan / numPanels;
+        for (let i = 0; i < numPanels; i++) {
+          const yStart = 6 + i * panelH;
+          const yEnd = 6 + (i + 1) * panelH;
+          const flip = i % 2 === 1;
+          const zStart = flip ? zB : zA;
+          const zEnd = flip ? zA : zB;
+          braces.push(braceItem([x, yStart, zStart], [x, yEnd, zEnd]));
+          if (i > 0) {
+            braces.push({ position: [x, yStart, zOffset], scale: [2, 1.55, depth] });
+          }
+        }
+      }
+
+      for (let b = 0; b < bays; b++) {
+        const xStart = b * bayWidth - totalLen / 2;
+        const xMid = xStart + bayWidth / 2;
+        for (const lvl of group.beamLevels) {
+          const faceH = Number.parseFloat(lvl.faceHeight) || 5;
+          beams.push({
+            position: [xMid, lvl.height, pickZ],
+            scale: [bayWidth - 0.6, faceH, 3.2],
+          });
+          beams.push({
+            position: [xMid, lvl.height, rearZ],
+            scale: [bayWidth - 0.6, faceH, 3.2],
+          });
+
+          const deckY = lvl.height + faceH / 2 + 0.35;
+          const innerW = bayWidth - 3.2;
+          const innerD = depth - 1.6;
+
+          if (isWireDeck) {
+            channels.push({
+              position: [xMid, lvl.height + faceH / 2 - 0.45, pickZ + 0.45],
+              scale: [bayWidth - 1.2, 1.7, 0.85],
+            });
+            channels.push({
+              position: [xMid, lvl.height + faceH / 2 - 0.45, rearZ - 0.45],
+              scale: [bayWidth - 1.2, 1.7, 0.85],
+            });
+            const numSupports = Math.max(3, Math.round(bayWidth / 18));
+            for (let c = 0; c <= numSupports; c++) {
+              const cx = xStart + 2.2 + (c * (bayWidth - 4.4)) / numSupports;
+              channels.push({
+                position: [cx, lvl.height + faceH / 2 - 0.15, zOffset],
+                scale: [1.5, 1.05, depth - 1.2],
+              });
+            }
+            // Pallets cover this lattice, so it is not built while they are shown.
+            // Exposed decks use a 6" × 8" grid instead of the old 2.5" lattice:
+            // still a wire deck, far fewer instances on a phone.
+            if (!showPallets) {
+              const wireW = 0.42;
+              const numCross = Math.max(8, Math.round(innerW / 6));
+              const numLong = Math.max(4, Math.round(innerD / 8));
+              const x0 = xStart + (bayWidth - innerW) / 2;
+              const z0 = zOffset - innerD / 2;
+              for (let w = 0; w <= numCross; w++) {
+                const wx = x0 + (w * innerW) / numCross;
+                wires.push({
+                  position: [wx, deckY, zOffset],
+                  scale: [wireW, wireW, innerD],
+                });
+              }
+              for (let w = 0; w <= numLong; w++) {
+                const wz = z0 + (w * innerD) / numLong;
+                wires.push({
+                  position: [xMid, deckY + 0.14, wz],
+                  scale: [innerW, wireW, wireW],
+                });
+              }
+            }
+          } else if (isProDeck) {
+            const numPlanks = Math.max(3, Math.round(bayWidth / 18));
+            const plankW = (bayWidth - 1.2) / numPlanks;
+            const numSlots = Math.max(5, Math.round(depth / 8));
+            for (let pk = 0; pk < numPlanks; pk++) {
+              const pkX = xStart + 0.6 + (pk + 0.5) * plankW;
+              planks.push({
+                position: [pkX, lvl.height + faceH / 2 + 0.55, zOffset],
+                scale: [plankW - 0.35, 1.15, depth + 0.8],
+              });
+              for (let sl = 0; sl < numSlots; sl++) {
+                const slZ = zOffset - depth / 2 + 2 + (sl * (depth - 4)) / Math.max(1, numSlots - 1);
+                slots.push({
+                  position: [pkX, lvl.height + faceH / 2 + 1.15, slZ],
+                  scale: [plankW - 1.1, 0.12, 1.4],
+                });
+              }
+            }
+          } else if (isWoodDeck) {
+            wood.push({
+              position: [xMid, lvl.height + faceH / 2 + 0.6, zOffset],
+              scale: [bayWidth - 2, 1.2, depth - 2],
+            });
+          } else if (isSupports) {
+            const n = bayWidth >= 144 ? 4 : 3;
+            for (let s = 1; s <= n; s++) {
+              const sx = xStart + (s * bayWidth) / (n + 1);
+              supports.push({
+                position: [sx, lvl.height + faceH / 2 + 0.4, zOffset],
+                scale: [2.2, 1.4, depth - 1],
+              });
+            }
+          }
+        }
+
+        if (showPallets) {
+          const per = palletsPerBay(bayWidth);
+          const colMargin = 3.5;
+          const palletGap = 3;
+          const palletW = (bayWidth - 2 * colMargin - (per - 1) * palletGap) / per;
+          // 48 in stringer length on a 42 in frame: covers both beams plus a short overhang.
+          const palletDepth = depth + 6;
+          for (const load of palletLoads(
+            group.beamLevels.map((lvl) => ({
+              height: lvl.height,
+              faceH: Number.parseFloat(lvl.faceHeight) || 4,
+            })),
+          )) {
+            for (let p = 0; p < per; p++) {
+              const px = xStart + colMargin + p * (palletW + palletGap) + palletW / 2;
+              addWoodPallet(
+                palletBoards,
+                palletBottoms,
+                palletStringers,
+                px,
+                load.seatY,
+                zOffset,
+                palletW,
+                palletDepth,
+              );
+              cargo.push({
+                position: [px, load.seatY + 5.5 + load.cargoH / 2, zOffset],
+                scale: [palletW - 0.5, load.cargoH, palletDepth - 1],
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (group.hasEndProtectors) {
+      const totalDepth = numSub * depth + (numSub - 1) * flueGap;
+      ends.push({
+        position: [-totalLen / 2 - 6, 21, totalDepth / 2 - depth / 2],
+        scale: [8, 42, totalDepth + 8],
+      });
+      ends.push({
+        position: [totalLen / 2 + 6, 21, totalDepth / 2 - depth / 2],
+        scale: [8, 42, totalDepth + 8],
+      });
+    }
+
+    return {
+      columns,
+      braces,
+      beams,
+      wood,
+      palletBoards,
+      palletBottoms,
+      palletStringers,
+      cargo,
+      boots,
+      ends,
+      channels,
+      planks,
+      slots,
+      supports,
+      wires,
+    };
+  }, [
+    group,
+    showPallets,
+    bayWidth,
+    uprightH,
+    depth,
+    flueGap,
+    bays,
+    totalLen,
+    numSub,
+    isWireDeck,
+    isProDeck,
+    isWoodDeck,
+    isSupports,
+  ]);
+
+  return (
+    <group>
+      <InstancedBoxes items={built.columns} color={group.uprightColor} roughness={0.4} />
+      <InstancedBoxes
+        items={built.braces}
+        color={group.uprightColor}
+        roughness={0.42}
+        metalness={0.22}
+      />
+      <InstancedBoxes items={built.beams} color={group.beamColor} roughness={0.32} />
+      <InstancedBoxes items={built.wood} color="#c4a574" roughness={0.75} metalness={0.05} />
+      <InstancedBoxes items={built.palletBoards} color="#f0d3a4" roughness={0.78} metalness={0.02} />
+      <InstancedBoxes items={built.palletBottoms} color="#e2c08a" roughness={0.8} metalness={0.02} />
+      <InstancedBoxes items={built.palletStringers} color="#c9a36e" roughness={0.84} metalness={0.02} />
+      <InstancedBoxes items={built.cargo} color="#d2a679" roughness={0.85} metalness={0} />
+      <InstancedBoxes items={built.boots} color="#eab308" roughness={0.5} />
+      <InstancedBoxes items={built.ends} color="#ca8a04" roughness={0.45} />
+      <InstancedBoxes items={built.channels} color="#7b8794" roughness={0.38} metalness={0.55} />
+      <InstancedBoxes items={built.planks} color="#94a3b8" roughness={0.4} metalness={0.45} />
+      <InstancedBoxes items={built.slots} color="#1e293b" roughness={0.7} metalness={0.2} />
+      <InstancedBoxes items={built.supports} color="#475569" roughness={0.45} metalness={0.3} />
+      <InstancedBoxes items={built.wires} color="#cfd6dd" roughness={0.28} metalness={0.72} />
+    </group>
+  );
+}
+
+function SafetyMesh({ el, origin }: { el: SafetyElement; origin: { xFt: number; yFt: number } }) {
+  const dx = (el.xFt - origin.xFt) * 12;
+  const dz = (el.yFt - origin.yFt) * 12;
+  if (el.type === "bollard") {
+    return (
+      <mesh position={[dx, 21, dz]}>
+        <cylinderGeometry args={[4, 4, 42, 16]} />
+        <meshStandardMaterial color="#eab308" roughness={0.4} />
+      </mesh>
+    );
+  }
+  const isDouble = el.type === "guard_rail_double";
+  const path = guardRailPath(el);
+  const postH = isDouble ? 43 : 19;
+  const segments = path.segments.map((seg) => {
+    const x1 = (seg.x1 - origin.xFt) * 12;
+    const z1 = (seg.y1 - origin.yFt) * 12;
+    const x2 = (seg.x2 - origin.xFt) * 12;
+    const z2 = (seg.y2 - origin.yFt) * 12;
+    return {
+      position: [(x1 + x2) / 2, 0, (z1 + z2) / 2] as [number, number, number],
+      rotation: Math.atan2(-(z2 - z1), x2 - x1),
+      length: Math.hypot(x2 - x1, z2 - z1),
+    };
+  });
+  return (
+    <group>
+      {segments.map((seg, index) => (
+        <group key={index} position={seg.position} rotation={[0, seg.rotation, 0]}>
+          <mesh position={[0, isDouble ? 12 : 10, 0]}>
+            <boxGeometry args={[seg.length, 4, 3]} />
+            <meshStandardMaterial color="#eab308" />
+          </mesh>
+          {isDouble ? (
+            <mesh position={[0, 32, 0]}>
+              <boxGeometry args={[seg.length, 4, 3]} />
+              <meshStandardMaterial color="#eab308" />
+            </mesh>
+          ) : null}
+        </group>
+      ))}
+      {path.posts.map((post, index) => (
+        <mesh
+          key={`post-${index}`}
+          position={[(post.xFt - origin.xFt) * 12, postH / 2, (post.yFt - origin.yFt) * 12]}
+        >
+          <boxGeometry args={[4, postH, 4]} />
+          <meshStandardMaterial color="#ca8a04" />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+function WallRun({
+  segments,
+  origin,
+  color,
+  facility,
+  features,
+}: {
+  segments: WallSegment[];
+  origin: { xFt: number; yFt: number };
+  color: string;
+  facility: Facility;
+  features: BuildingFeature[];
+}) {
+  const meshes: Array<{
+    key: string;
+    position: [number, number, number];
+    rotation: number;
+    length: number;
+    height: number;
+    thickness: number;
+  }> = [];
+  for (const segment of segments) {
+    const dx = (segment.b.xFt - segment.a.xFt) * 12;
+    const dz = (segment.b.yFt - segment.a.yFt) * 12;
+    const length = Math.hypot(dx, dz);
+    if (length < 1) continue;
+    const rotation = Math.atan2(-dz, dx);
+    const dirX = dx / length;
+    const dirZ = dz / length;
+    const startX = (segment.a.xFt - origin.xFt) * 12;
+    const startZ = (segment.a.yFt - origin.yFt) * 12;
+    const pieces = wallCutPieces(
+      length,
+      WALL_HEIGHT_IN,
+      openingsOnSegment(segment.id, features, facility),
+    );
+    for (const [index, piece] of pieces.entries()) {
+      meshes.push({
+        key: `${segment.id}-${index}`,
+        position: [
+          startX + dirX * piece.alongIn,
+          piece.yIn,
+          startZ + dirZ * piece.alongIn,
+        ],
+        rotation,
+        length: piece.lengthIn,
+        height: piece.heightIn,
+        thickness: segment.thicknessIn,
+      });
+    }
+  }
+  return (
+    <>
+      {meshes.map((mesh) => (
+        <mesh key={mesh.key} position={mesh.position} rotation={[0, mesh.rotation, 0]}>
+          <boxGeometry args={[mesh.length, mesh.height, mesh.thickness]} />
+          <meshStandardMaterial color={color} roughness={0.55} />
+        </mesh>
+      ))}
+    </>
+  );
+}
+
+function PlanWalls({ origin }: { origin: { xFt: number; yFt: number } }) {
+  const facility = useRackStore((s) => s.facility);
+  const features = useRackStore((s) => s.buildingFeatures);
+  const outline = facility.outline && facility.outline.length >= 3 ? facility.outline : null;
+  const interior = facility.interiorWalls ?? [];
+  if (!outline && interior.length === 0) return null;
+  const exterior = exteriorWallSegments(facility);
+  const inside = interiorWallSegments(facility);
+  return (
+    <>
+      <WallRun
+        segments={exterior}
+        origin={origin}
+        color="#c8ced6"
+        facility={facility}
+        features={features}
+      />
+      {inside.length > 0 ? (
+        <WallRun
+          segments={inside}
+          origin={origin}
+          color="#c8ced6"
+          facility={facility}
+          features={features}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function FeatureMesh({
+  feature,
+  origin,
+  columnHeightIn,
+}: {
+  feature: BuildingFeature;
+  origin: { xFt: number; yFt: number };
+  columnHeightIn: number;
+}) {
+  const metrics = featureMetrics(feature);
+  const facility = useRackStore((s) => s.facility);
+  const mount = featureWallMount(feature, facility);
+  const xFt = mount ? mount.xFt : feature.xFt;
+  const yFt = mount ? mount.yFt : feature.yFt;
+  const dx = (xFt - origin.xFt) * 12;
+  const dz = (yFt - origin.yFt) * 12;
+  const rot = (-feature.rotation * Math.PI) / 180;
+  const width = metrics.widthFt * 12;
+  const doubled = feature.manDoor === "3-0-double" || feature.manDoor === "6-0-double";
+  const span = mount?.depthIn ?? 6;
+
+  if (feature.kind === "column") {
+    const side = metrics.widthFt * 12;
+    return (
+      <group position={[dx, 0, dz]}>
+        <mesh position={[0, columnHeightIn / 2, 0]}>
+          <boxGeometry args={[side, columnHeightIn, side]} />
+          <meshStandardMaterial color="#cbd5e1" metalness={0.25} roughness={0.4} />
+        </mesh>
+        <mesh position={[0, 1, 0]}>
+          <boxGeometry args={[side + 4, 2, side + 4]} />
+          <meshStandardMaterial color="#64748b" metalness={0.5} roughness={0.4} />
+        </mesh>
+      </group>
+    );
+  }
+
+  if (feature.kind === "dock_door") {
+    const height = 120;
+    const slatCount = 8;
+    const slatH = 10;
+    const step = (height - 18) / slatCount;
+    return (
+      <group position={[dx, 0, dz]} rotation={[0, rot, 0]}>
+        <mesh position={[-width / 2, height / 2, 0]}>
+          <boxGeometry args={[4, height, span]} />
+          <meshStandardMaterial color="#334155" roughness={0.5} />
+        </mesh>
+        <mesh position={[width / 2, height / 2, 0]}>
+          <boxGeometry args={[4, height, span]} />
+          <meshStandardMaterial color="#334155" roughness={0.5} />
+        </mesh>
+        <mesh position={[0, height - 3, 0]}>
+          <boxGeometry args={[width + 4, 6, span]} />
+          <meshStandardMaterial color="#334155" roughness={0.5} />
+        </mesh>
+        {Array.from({ length: slatCount }, (_, i) => (
+          <mesh key={i} position={[0, 6 + i * step + slatH / 2, 0]}>
+            <boxGeometry args={[Math.max(width - 8, 8), slatH, 3]} />
+            <meshStandardMaterial
+              color={i % 2 === 0 ? "#f8fafc" : "#cbd5e1"}
+              roughness={0.4}
+              metalness={0.05}
+            />
+          </mesh>
+        ))}
+      </group>
+    );
+  }
+
+  if (feature.kind === "man_door") {
+    const height = 84;
+    return (
+      <group position={[dx, 0, dz]} rotation={[0, rot, 0]}>
+        <mesh position={[-width / 2, height / 2, 0]}>
+          <boxGeometry args={[2.5, height + 4, span]} />
+          <meshStandardMaterial color="#57534e" roughness={0.55} />
+        </mesh>
+        <mesh position={[width / 2, height / 2, 0]}>
+          <boxGeometry args={[2.5, height + 4, span]} />
+          <meshStandardMaterial color="#57534e" roughness={0.55} />
+        </mesh>
+        <mesh position={[0, height, 0]}>
+          <boxGeometry args={[width, 3, span]} />
+          <meshStandardMaterial color="#57534e" roughness={0.55} />
+        </mesh>
+        <mesh position={[doubled ? -width / 4 : 0, 40, 0]}>
+          <boxGeometry args={[doubled ? width / 2 - 2 : width - 3, 76, 3]} />
+          <meshStandardMaterial color="#f5f5f4" roughness={0.62} />
+        </mesh>
+        {doubled ? (
+          <mesh position={[width / 4, 40, 0]}>
+            <boxGeometry args={[width / 2 - 2, 76, 3]} />
+            <meshStandardMaterial color="#e7e5e4" roughness={0.62} />
+          </mesh>
+        ) : null}
+        {(mount ? [span / 2 + 0.7, -(span / 2 + 0.7)] : [2]).map((handleZ) => (
+          <mesh key={handleZ} position={[width * 0.28, 40, handleZ]}>
+            <boxGeometry args={[1.5, 7, 1.5]} />
+            <meshStandardMaterial color="#78716c" metalness={0.45} roughness={0.35} />
+          </mesh>
+        ))}
+      </group>
+    );
+  }
+
+  if (feature.kind === "elec_panel") {
+    const faceZ = span / 2 - 0.3;
+    return (
+      <group position={[dx, 60, dz]} rotation={[0, rot, 0]}>
+        <mesh position={[0, 0, 0]}>
+          <boxGeometry args={[width, 48, span]} />
+          <meshStandardMaterial color="#d1d5db" metalness={0.12} roughness={0.55} />
+        </mesh>
+        {(mount ? [faceZ, -faceZ] : [3.2]).map((z) => (
+          <mesh key={z} position={[0, 0, z]}>
+            <boxGeometry args={[Math.max(width * 0.72, 4), 28, 0.6]} />
+            <meshStandardMaterial color="#4b5563" metalness={0.2} roughness={0.45} />
+          </mesh>
+        ))}
+      </group>
+    );
+  }
+
+  return (
+    <group position={[dx, 0, dz]} rotation={[0, rot, 0]}>
+      <mesh position={[0, 72, 0]}>
+        <cylinderGeometry args={[4, 4, 144, 12]} />
+        <meshStandardMaterial color="#dc2626" roughness={0.38} metalness={0.2} />
+      </mesh>
+      <mesh position={[0, 78, 6]} rotation={[Math.PI / 2, 0, 0]}>
+        <cylinderGeometry args={[1.8, 1.8, 12, 10]} />
+        <meshStandardMaterial color="#b91c1c" metalness={0.3} roughness={0.4} />
+      </mesh>
+      <mesh position={[0, 78, 12]}>
+        <torusGeometry args={[9, 1.8, 8, 20]} />
+        <meshStandardMaterial color="#991b1b" metalness={0.35} roughness={0.4} />
+      </mesh>
+    </group>
+  );
+}
+
+function Scene() {
+  const groups = useRackStore((s) => s.groups);
+  const safety = useRackStore((s) => s.safetyElements);
+  const features = useRackStore((s) => s.buildingFeatures);
+  const showPallets = useRackStore((s) => s.showPallets);
+  const visible = groups.filter((g) => g.visibleInFloorPlan !== false);
+  const origin = { xFt: 0, yFt: 0, rotation: 0 };
+  const columnHeightIn = Math.max(288, ...groups.map((group) => group.uprightHeight || 0));
+
+  return (
+    <>
+      {visible.map((group) =>
+        group.rowLayouts.map((row, rIdx) => {
+          const { lengthFt, depthFt } = rowFootprint(group);
+          const dx = (row.xFt + lengthFt / 2 - origin.xFt) * 12;
+          const dz = (row.yFt + depthFt / 2 - origin.yFt) * 12;
+          return (
+            <group
+              key={`${group.id}-${row.id}-${rIdx}`}
+              position={[dx, 0, dz]}
+              rotation={[0, (-row.rotation * Math.PI) / 180, 0]}
+            >
+              <RackRow group={group} showPallets={showPallets} />
+            </group>
+          );
+        }),
+      )}
+      {safety.map((el) => (
+        <SafetyMesh key={el.id} el={el} origin={origin} />
+      ))}
+      {features.map((feature) => (
+        <FeatureMesh
+          key={feature.id}
+          feature={feature}
+          origin={origin}
+          columnHeightIn={columnHeightIn}
+        />
+      ))}
+      <PlanWalls origin={origin} />
+    </>
+  );
+}
+
+function CameraRig({ resetKey }: { resetKey: number }) {
+  const facility = useRackStore((s) => s.facility);
+  const viewReset = useRackStore((s) => s.viewReset);
+  const { camera, controls, invalidate, size } = useThree();
+
+  useLayoutEffect(() => {
+    const aspect = size.height > 0 ? size.width / size.height : 1.6;
+    const view = studioCamera(facility, aspect, 40);
+    camera.position.set(view.position[0], view.position[1], view.position[2]);
+    camera.lookAt(view.target[0], view.target[1], view.target[2]);
+    const perspective = camera as THREE.PerspectiveCamera;
+    const reach = Math.hypot(
+      view.position[0] - view.target[0],
+      view.position[1] - view.target[1],
+      view.position[2] - view.target[2],
+    );
+    perspective.far = Math.max(20000, reach * 6);
+    perspective.updateProjectionMatrix();
+    const ctrl = controls as unknown as { target?: THREE.Vector3; update?: () => void } | null;
+    if (ctrl?.target) {
+      ctrl.target.set(view.target[0], view.target[1], view.target[2]);
+      ctrl.update?.();
+    }
+    invalidate();
+  }, [camera, controls, facility, invalidate, resetKey, size.height, size.width, viewReset]);
+
+  return null;
+}
+
+/** Stop the WebGL loop while the tab is in the background. Demand mode resumes on return. */
+function PauseWhenHidden() {
+  const set = useThree((s) => s.set);
+  const invalidate = useThree((s) => s.invalidate);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        set({ frameloop: "never" });
+        return;
+      }
+      set({ frameloop: "demand" });
+      invalidate();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [invalidate, set]);
+  return null;
+}
+
+/** Keep a two-finger pan from scrolling or zooming the page behind the studio. */
+function BlockBrowserGestures() {
+  const gl = useThree((s) => s.gl);
+  useEffect(() => {
+    const block = (event: TouchEvent) => {
+      if (event.cancelable) event.preventDefault();
+    };
+    const el = gl.domElement;
+    el.style.touchAction = "none";
+    el.addEventListener("touchmove", block, { passive: false });
+    return () => el.removeEventListener("touchmove", block);
+  }, [gl]);
+  return null;
+}
+
+function isPhoneWebgl(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    window.matchMedia("(pointer: coarse)").matches &&
+    window.matchMedia("(max-width: 900px)").matches
+  );
+}
+
+function webglPixelRatio(): [number, number] {
+  return isPhoneWebgl() ? [1, 1.5] : [1, 2];
+}
+
+export function ThreeView() {
+  const autoRotate = useRackStore((s) => s.autoRotate);
+  const showPallets = useRackStore((s) => s.showPallets);
+  const setAutoRotate = useRackStore((s) => s.setAutoRotate);
+  const setShowPallets = useRackStore((s) => s.setShowPallets);
+  const group = useActiveGroup();
+  const [resetKey, setResetKey] = useState(0);
+
+  return (
+    <div className="relative min-h-0 flex-1 touch-none bg-paper">
+      <Canvas
+        className="touch-none"
+        frameloop="demand"
+        dpr={webglPixelRatio()}
+        camera={{ fov: 40, near: 0.1, far: 8000, position: [-220, 90, 160] }}
+        gl={{ antialias: !isPhoneWebgl(), alpha: false }}
+        onCreated={({ gl }) => {
+          gl.setClearColor("#e8eef4");
+        }}
+      >
+        <color attach="background" args={["#e8eef4"]} />
+        <hemisphereLight args={["#f8fafc", "#94a3b8", 0.55]} />
+        <ambientLight intensity={0.55} />
+        <directionalLight position={[220, 420, 280]} intensity={0.95} />
+        <directionalLight position={[-180, 180, -120]} intensity={0.32} />
+        <directionalLight position={[40, 120, -200]} intensity={0.22} />
+        <gridHelper args={[2400, 80, "#94a3b8", "#cbd5e1"]} />
+        <Scene />
+        <OrbitControls
+          makeDefault
+          enableDamping
+          enablePan
+          dampingFactor={0.08}
+          autoRotate={autoRotate}
+          autoRotateSpeed={0.6}
+          minDistance={60}
+          maxDistance={40000}
+          touches={{ ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN }}
+        />
+        <BlockBrowserGestures />
+        <PauseWhenHidden />
+        <CameraRig resetKey={resetKey} />
+      </Canvas>
+      <div className="no-print absolute top-3 left-3 max-w-[min(100%-1.5rem,20rem)] rounded-xl border border-border bg-background/92 p-2.5 text-xs shadow-xl sm:top-4 sm:left-4 sm:p-3">
+        <div className="font-semibold">3D camera</div>
+        <p className="mt-1 hidden text-muted sm:block">
+          Drag to orbit · scroll or pinch to zoom · two fingers pan
+        </p>
+        <p className="mt-0.5 text-muted sm:hidden">Drag to orbit · pinch to zoom</p>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowPallets(!showPallets)}
+            className="inline-flex h-11 items-center sm:h-8 gap-1 rounded-md bg-accent px-2 font-semibold text-accent-foreground"
+          >
+            {showPallets ? <Box className="size-3" /> : <PackageOpen className="size-3" />}
+            Pallets {showPallets ? "on" : "off"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setAutoRotate(!autoRotate)}
+            className="inline-flex h-11 items-center sm:h-8 rounded-md border border-border bg-surface px-2 hover:bg-surface-elevated"
+          >
+            Auto-rotate {autoRotate ? "on" : "off"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setResetKey((n) => n + 1)}
+            className="inline-flex h-11 items-center sm:h-8 gap-1 rounded-md border border-border bg-surface px-2 hover:bg-surface-elevated"
+          >
+            <RotateCcw className="size-3" />
+            Reset view
+          </button>
+        </div>
+        <p className="mt-2 hidden text-muted sm:block">
+          {group.id} pick-face focus · {showPallets ? "hide pallets to see wire decks" : "wire decks visible"}
+        </p>
+      </div>
+    </div>
+  );
+}
