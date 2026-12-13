@@ -1,3 +1,6 @@
+import { analyzeDrawingDimensions, type DrawingDimensionAnalysis } from "./import/drawing-dims.ts";
+import { extractMeasurements, type ExtractedMeasurement } from "./import/measure.ts";
+import type { SrcText } from "./import/types.ts";
 import { recognizePlanText } from "./import/ocr.ts";
 import { parseRackSpec, specHasDetail } from "./import/specs.ts";
 import type { DigitizedSpecs } from "./types.ts";
@@ -18,6 +21,7 @@ const MANUFACTURER_PATTERNS: Array<[RegExp, string]> = [
   [/\bumh\b|universal/i, "UMH"],
   [/nucor|teardrop/i, "Nucor"],
   [/mecalux|interlake/i, "Mecalux"],
+  [/unarco/i, "Unarco"],
   [/hannibal/i, "Hannibal"],
   [/ridg-?u-?rak/i, "Ridg-U-Rak"],
 ];
@@ -29,7 +33,14 @@ const DECKING_PATTERNS: Array<[RegExp, string]> = [
 ];
 
 export type DigitizeResult =
-  | { ok: true; specs: DigitizedSpecs; summary: string }
+  | {
+      ok: true;
+      specs: DigitizedSpecs;
+      summary: string;
+      measurements: ExtractedMeasurement[];
+      analysis: DrawingDimensionAnalysis;
+      source: string;
+    }
   | { ok: false; error: string };
 
 export async function digitizeRackSpec(input: {
@@ -44,6 +55,11 @@ export async function digitizeRackSpec(input: {
         "No text could be read from that scan. Try a sharper, straighter photo of a printed spec sheet.",
     };
   }
+  return digitizeFromTexts(texts, "OCR");
+}
+
+/** Shared spec extraction from positioned words (PDF text layer and/or OCR). */
+export function digitizeFromTexts(texts: SrcText[], source: string): DigitizeResult {
 
   // Reading order: top-to-bottom, left-to-right, so multi-word notes like
   // `42"x192" FRAME` stay together for the parser.
@@ -79,7 +95,44 @@ export async function digitizeRackSpec(input: {
     }
   }
 
-  if (!specHasDetail(parsed) && !specs.manufacturer && !specs.deckingType) {
+  const analysis = analyzeDrawingDimensions(texts);
+  const elevation = analysis.elevations[0];
+  if (elevation) {
+    if (!specs.uprightHeight && elevation.frameHeightIn)
+      specs.uprightHeight = elevation.frameHeightIn;
+    if (!specs.beamLength && elevation.beamLengthIn) specs.beamLength = elevation.beamLengthIn;
+    if (!specs.uprightDepth && elevation.frameDepthIn)
+      specs.uprightDepth = elevation.frameDepthIn;
+    if (!specs.beamLevels && elevation.beamElevationsIn.length > 0)
+      specs.beamLevels = elevation.beamElevationsIn.map((height) => ({ height }));
+  }
+  const manufacturers = MANUFACTURER_PATTERNS.filter(([pattern]) => pattern.test(joined)).map(
+    ([, name]) => name,
+  );
+  const typeLabels = [...joined.matchAll(/type\s*([a-z])\s+rack\s+elevation/gi)].map(
+    (match) => `Type ${match[1].toUpperCase()} elevation`,
+  );
+
+  if (
+    !specHasDetail(parsed) &&
+    !specs.manufacturer &&
+    !specs.deckingType &&
+    analysis.elevations.length === 0
+  ) {
+    const measurements = extractMeasurements(texts);
+    if (measurements.length > 0) {
+      const shown = measurements
+        .slice(0, 6)
+        .map(
+          (measurement) =>
+            `${measurement.feet.toFixed(1)}'${measurement.label ? ` ${measurement.label}` : ""}`,
+        )
+        .join(", ");
+      return {
+        ok: false,
+        error: `Measurements were read (${shown}), but this looks like a layout drawing rather than a spec sheet. Import it from the Plan tab instead — the dimensions there set the scale. For frame/beam specs, scan the spec notes.`,
+      };
+    }
     return {
       ok: false,
       error:
@@ -87,7 +140,18 @@ export async function digitizeRackSpec(input: {
     };
   }
 
-  specs.notes = "Read on-device from your scan — check the numbers before applying.";
+  const noteParts = [
+    `Read on-device (${source}) — check the numbers before applying.`,
+    manufacturers.length > 1 ? `Manufacturers on sheet: ${manufacturers.join(", ")}.` : null,
+    typeLabels.length > 0 ? typeLabels.join("; ") + "." : null,
+    analysis.elevations.length > 1
+      ? `${analysis.elevations.length} elevations found; first applied below, others in measurements.`
+      : null,
+    analysis.unassigned.length > 0
+      ? `Other dimensions: ${analysis.unassigned.slice(0, 8).map((m) => m.raw).join(", ")}.`
+      : null,
+  ].filter(Boolean);
+  specs.notes = noteParts.join(" ");
   const summary = [
     specs.manufacturer,
     specs.uprightHeight ? `${specs.uprightHeight}" frame` : null,
@@ -97,5 +161,12 @@ export async function digitizeRackSpec(input: {
   ]
     .filter(Boolean)
     .join(" · ");
-  return { ok: true, specs, summary: summary || "Specs read from scan" };
+  return {
+    ok: true,
+    specs,
+    summary: summary || "Specs read from scan",
+    measurements: analysis.measurements,
+    analysis,
+    source,
+  };
 }

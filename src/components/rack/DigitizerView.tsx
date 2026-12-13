@@ -2,11 +2,22 @@ import { Check, LoaderCircle, Upload } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { digitizeRackSpec } from "@/lib/rack/digitize";
+import { digitizeFromTexts, digitizeRackSpec } from "@/lib/rack/digitize";
+import { recognizePlanText } from "@/lib/rack/import/ocr";
+import type { ExtractedMeasurement } from "@/lib/rack/import/measure";
+import type { SrcText } from "@/lib/rack/import/types";
 import { useRackStore } from "@/lib/rack/store";
 import type { DigitizedSpecs } from "@/lib/rack/types";
 
-async function rasterizeFile(file: File): Promise<string> {
+interface Rasterized {
+  imageDataUrl: string;
+  /** Embedded PDF text items in page points (empty for images/scans). */
+  pdfTexts: SrcText[];
+  /** Raster pixels per PDF point, to map OCR words into page points. */
+  rasterScale: number;
+}
+
+async function rasterizeFile(file: File): Promise<Rasterized> {
   if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
     const pdfjs = await import("pdfjs-dist");
     const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
@@ -15,7 +26,22 @@ async function rasterizeFile(file: File): Promise<string> {
     const pdf = await pdfjs.getDocument({ data }).promise;
     const page = await pdf.getPage(1);
     const base = page.getViewport({ scale: 1 });
-    const scale = Math.min(1600 / base.width, 1600 / base.height, 2);
+    // Embedded text first: exact dimension strings with positions, no OCR.
+    // (Many CAD sheets have a partial text layer — outlined labels still
+    // need OCR, so both are combined in handleFile.)
+    const pdfTexts: SrcText[] = [];
+    try {
+      const content = await page.getTextContent();
+      for (const item of content.items) {
+        if (!("str" in item) || !item.str.trim()) continue;
+        const [x, y] = base.convertToViewportPoint(item.transform[4], item.transform[5]);
+        pdfTexts.push({ x, y, text: item.str.trim(), layer: "PDF text" });
+      }
+    } catch {
+      // No usable text layer; OCR fallback handles it.
+    }
+    // Keep enough resolution for small dimension labels to survive OCR.
+    const scale = Math.min(3000 / base.width, 3000 / base.height, 4);
     const viewport = page.getViewport({ scale });
     const canvas = document.createElement("canvas");
     canvas.width = Math.floor(viewport.width);
@@ -23,11 +49,11 @@ async function rasterizeFile(file: File): Promise<string> {
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Could not draw PDF page.");
     await page.render({ canvas, canvasContext: ctx, viewport }).promise;
-    return canvas.toDataURL("image/jpeg", 0.82);
+    return { imageDataUrl: canvas.toDataURL("image/png"), pdfTexts, rasterScale: scale };
   }
 
   const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1600 / bitmap.width, 1600 / bitmap.height, 1);
+  const scale = Math.min(3000 / bitmap.width, 3000 / bitmap.height, 1);
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
@@ -35,7 +61,7 @@ async function rasterizeFile(file: File): Promise<string> {
   if (!ctx) throw new Error("Could not read image.");
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
-  return canvas.toDataURL("image/jpeg", 0.82);
+  return { imageDataUrl: canvas.toDataURL("image/png"), pdfTexts: [], rasterScale: 1 };
 }
 
 function SpecRows({ specs }: { specs: DigitizedSpecs }) {
@@ -77,6 +103,8 @@ export function DigitizerView() {
   const [specs, setSpecs] = useState<DigitizedSpecs | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [measurements, setMeasurements] = useState<ExtractedMeasurement[]>([]);
+  const [source, setSource] = useState<string | null>(null);
 
   async function handleFile(file: File | undefined) {
     if (!file) return;
@@ -84,10 +112,28 @@ export function DigitizerView() {
     setError(null);
     setSpecs(null);
     setSummary(null);
+    setMeasurements([]);
+    setSource(null);
     try {
-      const imageDataUrl = await rasterizeFile(file);
+      const { imageDataUrl, pdfTexts, rasterScale } = await rasterizeFile(file);
       setPreview(imageDataUrl);
-      const result = await digitizeRackSpec({ data: { imageDataUrl } });
+      let result;
+      if (pdfTexts.length > 0) {
+        // Partial text layers are common: embedded dims + OCR for outlined
+        // labels (elevation type, manufacturer). Merge in page points.
+        const recognized = await recognizePlanText(imageDataUrl);
+        const ocrTexts = recognized.texts.map((text) => ({
+          ...text,
+          x: text.x / rasterScale,
+          y: text.y / rasterScale,
+        }));
+        result = digitizeFromTexts(
+          [...pdfTexts, ...ocrTexts],
+          ocrTexts.length > 0 ? "PDF text + OCR" : "PDF text",
+        );
+      } else {
+        result = await digitizeRackSpec({ data: { imageDataUrl } });
+      }
       if (!result.ok) {
         setError(result.error);
         toast.error(result.error);
@@ -95,6 +141,8 @@ export function DigitizerView() {
       }
       setSpecs(result.specs);
       setSummary(result.summary);
+      setMeasurements(result.measurements);
+      setSource(result.source);
       toast.success("Specs digitized");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not read that file.";
@@ -157,7 +205,65 @@ export function DigitizerView() {
                 ) : specs ? (
                   <>
                     {summary ? <p className="text-sm text-accent">{summary}</p> : null}
+                    {source ? (
+                      <p className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                        Source: {source} · review before applying
+                      </p>
+                    ) : null}
                     <SpecRows specs={specs} />
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          ["Frame H (in)", "uprightHeight"],
+                          ["Beam L (in)", "beamLength"],
+                          ["Depth (in)", "uprightDepth"],
+                        ] as const
+                      ).map(([label, key]) => (
+                        <label key={key} className="text-[11px] text-muted">
+                          {label}
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            className="mt-1 h-11 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground"
+                            value={specs[key] ?? ""}
+                            onChange={(e) =>
+                              setSpecs({
+                                ...specs,
+                                [key]: e.target.value ? Number(e.target.value) : undefined,
+                              })
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <label className="block text-[11px] text-muted">
+                      Beam elevations (in, comma separated)
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        className="mt-1 h-11 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground"
+                        value={(specs.beamLevels ?? []).map((l) => l.height).join(", ")}
+                        onChange={(e) =>
+                          setSpecs({
+                            ...specs,
+                            beamLevels: e.target.value
+                              .split(",")
+                              .map((v) => Number(v.trim()))
+                              .filter((v) => v > 0)
+                              .map((height) => ({ height })),
+                          })
+                        }
+                      />
+                    </label>
+                    {measurements.length > 0 ? (
+                      <p className="font-mono text-[11px] leading-relaxed text-muted">
+                        Dimensions read:{" "}
+                        {measurements
+                          .slice(0, 14)
+                          .map((m) => m.raw + (m.label ? ` ${m.label}` : ""))
+                          .join(" · ")}
+                      </p>
+                    ) : null}
                     <Button
                       className="w-full"
                       onClick={() => {
