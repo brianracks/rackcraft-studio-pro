@@ -1,4 +1,4 @@
-import { Boxes, Copy, Layers, Plus, Shield, Trash2 } from "lucide-react";
+import { Boxes, Check, Copy, Layers, Plus, Shield, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ChoiceStepper, FieldLabel, Input, NativeSelect, NumberStepper } from "@/components/ui/input";
 import {
@@ -15,10 +15,86 @@ import { BuildingFeaturesSection } from "@/components/rack/BuildingFeaturesSecti
 import { ChainLinkFields } from "@/components/rack/ChainLinkFields";
 import { GuardRailFields } from "@/components/rack/GuardRailFields";
 import { evenBeamHeight } from "@/lib/rack/beam-height";
+import {
+  BEAM_COLOR_PRESETS,
+  UPRIGHT_COLOR_PRESETS,
+  isLightColor,
+  swatchList,
+  type ColorPreset,
+} from "@/lib/rack/colors";
 import { calculateCapacity, getRowMultiplicity, groupPalletPositions } from "@/lib/rack/geometry";
 import { useActiveGroup, useRackStore } from "@/lib/rack/store";
 import { formatInches } from "@/lib/utils";
 import type { RowMultiplicity, SafetyType } from "@/lib/rack/types";
+
+/**
+ * Swatch grid for frame/beam colors. Standard rack presets lead the grid
+ * (top-left), generic colors follow, custom picker last.
+ */
+function ColorSwatches({
+  label,
+  value,
+  presets,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  presets: ColorPreset[];
+  onChange: (hex: string) => void;
+}) {
+  const swatches = swatchList(presets);
+  const selected = swatches.find((s) => s.hex.toLowerCase() === value.toLowerCase());
+  return (
+    <div>
+      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={label}>
+        {swatches.map((s) => {
+          const isSelected = s.hex.toLowerCase() === value.toLowerCase();
+          return (
+            <button
+              key={s.hex}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              aria-label={`${label}: ${s.name}`}
+              title={`${s.name} ${s.hex}`}
+              onClick={() => onChange(s.hex)}
+              className={`flex size-11 shrink-0 items-center justify-center rounded-lg border ${
+                isSelected
+                  ? "border-transparent ring-2 ring-accent ring-offset-2 ring-offset-background"
+                  : "border-border"
+              }`}
+              style={{ backgroundColor: s.hex }}
+            >
+              {isSelected && (
+                <Check
+                  className={`size-5 ${isLightColor(s.hex) ? "text-neutral-800" : "text-white"}`}
+                  strokeWidth={3}
+                />
+              )}
+            </button>
+          );
+        })}
+        <label
+          title="Custom color"
+          aria-label={`${label}: custom color`}
+          className="relative flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-dashed border-border bg-background text-muted"
+        >
+          <Plus className="size-5" />
+          <input
+            type="color"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            className="absolute inset-0 size-full cursor-pointer opacity-0"
+            aria-label={`${label}: custom color picker`}
+          />
+        </label>
+      </div>
+      <p className="mt-1.5 text-[11px] text-muted">
+        {selected ? `${selected.name} · ${selected.hex}` : `Custom · ${value}`}
+      </p>
+    </div>
+  );
+}
 
 export function Sidebar() {
   const groups = useRackStore((s) => s.groups);
@@ -284,11 +360,11 @@ export function Sidebar() {
             </div>
             <div>
               <FieldLabel>Column color</FieldLabel>
-              <Input
-                type="color"
+              <ColorSwatches
+                label="Column color"
                 value={group.uprightColor}
-                onChange={(e) => patch({ uprightColor: e.target.value })}
-                className="cursor-pointer p-1"
+                presets={UPRIGHT_COLOR_PRESETS}
+                onChange={(uprightColor) => patch({ uprightColor })}
               />
             </div>
           </div>
@@ -323,11 +399,11 @@ export function Sidebar() {
             </div>
             <div>
               <FieldLabel>Beam color</FieldLabel>
-              <Input
-                type="color"
+              <ColorSwatches
+                label="Beam color"
                 value={group.beamColor}
-                onChange={(e) => patch({ beamColor: e.target.value })}
-                className="h-11 cursor-pointer p-1"
+                presets={BEAM_COLOR_PRESETS}
+                onChange={(beamColor) => patch({ beamColor })}
               />
             </div>
           </div>
