@@ -23,6 +23,8 @@ export interface ElevationProposal {
   levelSpacingsIn: number[];
   /** Cumulative beam elevations from the floor, ascending. */
   beamElevationsIn: number[];
+  /** Mean x of the level-spacing column, in source text coordinates. */
+  x: number;
 }
 
 export interface DrawingDimensionAnalysis {
@@ -92,6 +94,7 @@ export function analyzeDrawingDimensions(texts: SrcText[]): DrawingDimensionAnal
       }
     }
     return {
+      x: column.reduce((sum, m) => sum + m.x, 0) / column.length,
       frameHeightIn,
       beamLengthIn: beamLengths[0] ?? null,
       frameDepthIn: depths[0] ?? null,

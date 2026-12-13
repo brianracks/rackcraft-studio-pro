@@ -150,6 +150,13 @@ interface RackActions {
   setShowPallets: (v: boolean) => void;
   setAutoRotate: (v: boolean) => void;
   applyDigitizedSpecs: (specs: DigitizedSpecs) => void;
+  /**
+   * Insert reviewed digitizer row groups as one undo step. "add" keeps
+   * the current rack groups; "replace" swaps them for the digitized
+   * ones. Facility, safety, fences, and manual BOM lines are preserved
+   * either way.
+   */
+  applyDigitizedLayout: (groups: ConfigGroup[], mode: "add" | "replace") => void;
   importProject: (payload: unknown) => string | null;
   /** One history step for a reviewed floor-plan import. */
   applyImportedLayout: (next: AppliedImport) => void;
@@ -1162,6 +1169,19 @@ export const useRackStore = create<RackStore>()(
           }));
         }
         get().patchActiveGroup(patch);
+      },
+
+      applyDigitizedLayout: (digitized, mode) => {
+        if (digitized.length === 0) return;
+        const { groups, facility } = get();
+        const next = mode === "replace" ? digitized : [...groups, ...digitized];
+        setDesign({
+          groups: layout(next, facility.aisleWidthFt),
+          activeGroupId: digitized[0].id,
+          selectedItems: [],
+          elevationRowIndex: 0,
+          selectedBayIndex: 0,
+        });
       },
 
       importProject: (payload) => {
