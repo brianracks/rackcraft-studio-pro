@@ -3,6 +3,7 @@ import { extractMeasurements, type ExtractedMeasurement } from "./import/measure
 import type { SrcText } from "./import/types.ts";
 import { recognizePlanText } from "./import/ocr.ts";
 import { parseRackSpec, specHasDetail } from "./import/specs.ts";
+import type { DigitizedTypeSpec } from "./digitizer-layout.ts";
 import type { DigitizedSpecs } from "./types.ts";
 
 /**
@@ -39,6 +40,8 @@ export type DigitizeResult =
       summary: string;
       measurements: ExtractedMeasurement[];
       analysis: DrawingDimensionAnalysis;
+      /** Per-type elevation specs ("TYPE A ... USED MECALUX"), when labeled. */
+      typeSpecs: DigitizedTypeSpec[];
       source: string;
     }
   | { ok: false; error: string };
@@ -56,6 +59,107 @@ export async function digitizeRackSpec(input: {
     };
   }
   return digitizeFromTexts(texts, "OCR");
+}
+
+/**
+ * Per-type specs from elevation callouts. Sheets label each elevation
+ * ("TYPE A RACK ELEVATION / USED MECALUX"); the label's position picks
+ * its elevation (nearest level-spacing column) and manufacturer
+ * (nearest manufacturer word), so Type A rows get the Mecalux spec and
+ * Type B rows the Unarco spec instead of both getting the first one.
+ */
+export function extractTypeSpecs(
+  texts: SrcText[],
+  analysis: DrawingDimensionAnalysis,
+): DigitizedTypeSpec[] {
+  const labels: Array<{ label: string; x: number; y: number }> = [];
+  const sorted = [...texts].sort((a, b) => a.y - b.y || a.x - b.x);
+  for (let i = 0; i < sorted.length; i++) {
+    const text = sorted[i];
+    const inline = /type\s*([a-z])\b/i.exec(text.text);
+    let letter: string | null = inline ? inline[1].toUpperCase() : null;
+    if (!letter && /^type$/i.test(text.text.trim())) {
+      const next = sorted
+        .slice(i + 1, i + 4)
+        .find(
+          (other) =>
+            /^[a-z]$/i.test(other.text.trim()) &&
+            Math.abs(other.y - text.y) <= 30 &&
+            other.x > text.x,
+        );
+      if (next) letter = next.text.trim().toUpperCase();
+    }
+    if (!letter) continue;
+    const label = `Type ${letter}`;
+    if (!labels.some((existing) => existing.label === label)) {
+      labels.push({ label, x: text.x, y: text.y });
+    }
+  }
+  if (labels.length === 0) {
+    // Labels are often outlined text OCR may miss, while the elevation
+    // dimensions sit in the PDF text layer. With two or more elevations,
+    // assign them left-to-right as Type A, Type B, ... — the order
+    // sheets draw them in — so each type still gets its own frame/levels
+    // in review, where the values stay editable if the order is swapped.
+    if (analysis.elevations.length < 2) return [];
+    return analysis.elevations.map((elevation, index) => {
+      const manufacturer = [...texts]
+        .flatMap((text) =>
+          MANUFACTURER_PATTERNS.filter(([pattern]) => pattern.test(text.text)).map(
+            ([, name]) => ({ name, x: text.x, y: text.y }),
+          ),
+        )
+        .sort((a, b) => Math.abs(a.x - elevation.x) - Math.abs(b.x - elevation.x))[0];
+      return {
+        label: `Type ${String.fromCharCode(65 + index)}`,
+        manufacturer: manufacturer?.name,
+        frameHeightIn: elevation.frameHeightIn ?? undefined,
+        beamLengthIn: elevation.beamLengthIn ?? undefined,
+        frameDepthIn: elevation.frameDepthIn ?? undefined,
+        beamLevelsIn: [...elevation.beamElevationsIn],
+      };
+    });
+  }
+
+  const manufacturerWords: Array<{ name: string; x: number; y: number }> = [];
+  for (const text of texts) {
+    for (const [pattern, name] of MANUFACTURER_PATTERNS) {
+      if (pattern.test(text.text)) {
+        manufacturerWords.push({ name, x: text.x, y: text.y });
+        break;
+      }
+    }
+  }
+
+  const usedElevations = new Set<number>();
+  return labels.map((label) => {
+    let elevationIndex = -1;
+    let bestDistance = Infinity;
+    analysis.elevations.forEach((elevation, index) => {
+      if (usedElevations.has(index)) return;
+      const distance = Math.abs(elevation.x - label.x);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        elevationIndex = index;
+      }
+    });
+    if (elevationIndex >= 0) usedElevations.add(elevationIndex);
+    const elevation =
+      elevationIndex >= 0 ? analysis.elevations[elevationIndex] : undefined;
+    const manufacturer = [...manufacturerWords].sort(
+      (a, b) =>
+        Math.hypot(a.x - label.x, a.y - label.y) -
+        Math.hypot(b.x - label.x, b.y - label.y),
+    )[0];
+    return {
+      label: label.label,
+      manufacturer: manufacturer?.name,
+      frameHeightIn: elevation?.frameHeightIn ?? undefined,
+      beamLengthIn: elevation?.beamLengthIn ?? undefined,
+      frameDepthIn: elevation?.frameDepthIn ?? undefined,
+      beamLevelsIn: elevation ? [...elevation.beamElevationsIn] : [],
+    };
+  });
 }
 
 /** Shared spec extraction from positioned words (PDF text layer and/or OCR). */
@@ -167,6 +271,7 @@ export function digitizeFromTexts(texts: SrcText[], source: string): DigitizeRes
     summary: summary || "Specs read from scan",
     measurements: analysis.measurements,
     analysis,
+    typeSpecs: extractTypeSpecs(texts, analysis),
     source,
   };
 }
