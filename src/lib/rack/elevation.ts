@@ -1,6 +1,12 @@
-import { formatInches } from "@/lib/utils";
+import { formatInches } from "../utils.ts";
 import type { ConfigGroup } from "./types";
 import { resolveBay } from "./bay-config.ts";
+
+/** Wire-deck line color in every elevation renderer (screen + PDF). */
+export const WIRE_DECK_COLOR = "#0284c7";
+export const WIRE_DECK_RGB: [number, number, number] = [2, 132, 199];
+/** How far the deck's front waterfall edge drops over the beam face (fraction of face height). */
+export const WIRE_DECK_WATERFALL_DROP = 0.45;
 
 export interface BeamHit {
   idx: number;
@@ -295,16 +301,23 @@ export function drawElevation(
       const deckW = frontW - colWidth * 2;
       ctx.fillStyle = "rgba(2, 132, 199, 0.16)";
       ctx.fillRect(deckX, deckY, deckW, deckThickness);
-      ctx.strokeStyle = "#0284c7";
+      ctx.strokeStyle = WIRE_DECK_COLOR;
       ctx.lineWidth = 1.4;
       ctx.strokeRect(deckX, deckY, deckW, deckThickness);
       const wireSpacing = Math.max(8, 8 * Math.min(scale, 2));
+      const waterfallY = beamY + beamPxH * WIRE_DECK_WATERFALL_DROP;
       for (let wx = deckX + 6; wx < deckX + deckW - 4; wx += wireSpacing) {
         ctx.beginPath();
         ctx.moveTo(wx, deckY);
-        ctx.lineTo(wx, beamY + beamPxH * 0.45);
+        ctx.lineTo(wx, waterfallY);
         ctx.stroke();
       }
+      // Front waterfall edge: horizontal line across the beam face where the
+      // deck wires turn down over the beam, joining the wire bottoms.
+      ctx.beginPath();
+      ctx.moveTo(deckX, waterfallY);
+      ctx.lineTo(deckX + deckW, waterfallY);
+      ctx.stroke();
     } else if (group.deckingType === "Pallet Supports") {
       const numSupports = group.beamLength >= 144 ? 4 : 3;
       const suppSpacing = (frontW - colWidth * 2) / (numSupports + 1);
@@ -610,6 +623,14 @@ export function drawRowElevation(
       if (group.deckingType === "Wire Decking" || group.deckingType === "ProDeck (Punched Steel)") {
         ctx.fillStyle = "rgba(2, 132, 199, 0.35)";
         ctx.fillRect(x0 + colWidth / 2, beamY - Math.max(2, 1.25 * scale), Math.max(2, bayW - colWidth), Math.max(2, 1.25 * scale));
+        // Front waterfall edge across the beam face, same drop as the
+        // single-bay elevation so both zooms read as the same deck.
+        ctx.strokeStyle = WIRE_DECK_COLOR;
+        ctx.lineWidth = Math.max(1, Math.min(1.6, scale));
+        ctx.beginPath();
+        ctx.moveTo(x0 + colWidth / 2, beamY + beamPxH * WIRE_DECK_WATERFALL_DROP);
+        ctx.lineTo(x0 + bayW - colWidth / 2, beamY + beamPxH * WIRE_DECK_WATERFALL_DROP);
+        ctx.stroke();
       } else if (group.deckingType === "Wood Decking") {
         ctx.fillStyle = "#b45309";
         ctx.fillRect(x0 + colWidth / 2, beamY - 3, Math.max(2, bayW - colWidth), 3);

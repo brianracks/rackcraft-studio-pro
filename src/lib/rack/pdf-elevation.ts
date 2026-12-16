@@ -3,6 +3,7 @@ import { drawRotatedLabel } from "./pdf-label.ts";
 import { formatPlanLength } from "./plan-draw.ts";
 import type { ConfigGroup } from "./types.ts";
 import { resolveBay } from "./bay-config.ts";
+import { WIRE_DECK_RGB, WIRE_DECK_WATERFALL_DROP } from "./elevation.ts";
 
 const DIM_LEFT = 46;
 const DIM_BOTTOM = 18;
@@ -270,6 +271,18 @@ function drawGroupElevation(
     const right = ox + layout.postXs[beam.bay + 1] - layout.postPt / 2;
     if (right - left < 0.5 || beam.heightPt < 0.6) continue;
     doc.rect(left, oy + beam.topY, right - left, beam.heightPt, "FD");
+  }
+  if (group.deckingType === "Wire Decking" || group.deckingType === "ProDeck (Punched Steel)") {
+    // Front waterfall edge across each beam face, matching the screen elevation.
+    doc.setDrawColor(...WIRE_DECK_RGB);
+    doc.setLineWidth(0.8);
+    for (const beam of layout.beams) {
+      const left = ox + layout.postXs[beam.bay] + layout.postPt / 2;
+      const right = ox + layout.postXs[beam.bay + 1] - layout.postPt / 2;
+      if (right - left < 0.5 || beam.heightPt < 0.6) continue;
+      const y = oy + beam.topY + beam.heightPt * WIRE_DECK_WATERFALL_DROP;
+      doc.line(left, y, right, y);
+    }
   }
   drawGround(doc, frontL - 4, frontR + 4, ground);
 
