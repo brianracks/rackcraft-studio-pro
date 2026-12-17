@@ -60,7 +60,7 @@ function stubCtx() {
   return { ctx: ctx as unknown as CanvasRenderingContext2D, segments };
 }
 
-/** Long horizontal wire-deck-colored segments = waterfall edge lines. */
+/** Long horizontal wire-deck-colored segments would be waterfall edge lines (reverted in Studio Pro). */
 function waterfallLines(segments: Segment[]): Segment[] {
   return segments.filter(
     (s) =>
@@ -72,7 +72,7 @@ function group(patch: Partial<ConfigGroup> = {}): ConfigGroup {
   return { ...structuredClone(DEMO_GROUPS[0]), ...patch };
 }
 
-test("row elevation draws a wire-deck waterfall line at every level in every bay", () => {
+test("row elevation draws no wire-deck waterfall line", () => {
   const { ctx, segments } = stubCtx();
   // DEMO group: 2 bays, 2 beam levels, Wire Decking.
   drawRowElevation(ctx, {
@@ -85,10 +85,10 @@ test("row elevation draws a wire-deck waterfall line at every level in every bay
     showDimensions: true,
     showLabels: true,
   });
-  assert.equal(waterfallLines(segments).length, 4);
+  assert.equal(waterfallLines(segments).length, 0);
 });
 
-test("row elevation waterfall line follows per-bay levels in bay zoom too", () => {
+test("row elevation keeps per-bay variations with no waterfall line in bay zoom", () => {
   const { ctx, segments } = stubCtx();
   const g = group({
     baysPerRow: 3,
@@ -103,7 +103,7 @@ test("row elevation waterfall line follows per-bay levels in bay zoom too", () =
       },
     },
   });
-  drawRowElevation(ctx, {
+  const drawn = drawRowElevation(ctx, {
     width: 1600,
     height: 844,
     viewportWidth: 390,
@@ -113,11 +113,13 @@ test("row elevation waterfall line follows per-bay levels in bay zoom too", () =
     showDimensions: true,
     showLabels: true,
   });
-  // 2 levels + 3 levels + 2 levels across the three bays.
-  assert.equal(waterfallLines(segments).length, 7);
+  // Per-bay variations still render: 2 + 3 + 2 beam hits across the bays,
+  // and no waterfall line across any beam face.
+  assert.equal(drawn.hits.length, 7);
+  assert.equal(waterfallLines(segments).length, 0);
 });
 
-test("single-bay elevation joins the deck wire bottoms with the waterfall line", () => {
+test("single-bay elevation draws deck wires with no waterfall join line", () => {
   const { ctx, segments } = stubCtx();
   drawElevation(ctx, {
     width: 390,
@@ -126,7 +128,7 @@ test("single-bay elevation joins the deck wire bottoms with the waterfall line",
     showDimensions: true,
     showLabels: true,
   });
-  assert.equal(waterfallLines(segments).length, 2);
+  assert.equal(waterfallLines(segments).length, 0);
 });
 
 test("no waterfall line when the decking is not wire deck", () => {
