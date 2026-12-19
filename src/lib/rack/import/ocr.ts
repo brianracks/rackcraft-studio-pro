@@ -205,7 +205,11 @@ export async function recognizePlanText(
           const text = word.text?.trim();
           if (!text) continue;
           const confidence = word.confidence ?? 0;
-          if (confidence < 10) continue;
+          // Scale notes ("1/8\"1'") are sometimes read with zero
+          // confidence; keep numeric-only tokens so a drawing's own
+          // scale is not thrown away.
+          const numeric = /^[\d\s/."'”’=\-]+$/.test(text);
+          if (confidence < 10 && !numeric) continue;
           const box = word.bbox;
           pass.push({
             text,

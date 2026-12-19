@@ -56,6 +56,24 @@ export interface PlanRowsDetection {
   orientation: "vertical" | "horizontal";
   confidence: "high" | "medium" | "low";
   notes: string[];
+  /** Pixel placement of every detected row (one per physical row). */
+  placements: PlanRowPlacement[];
+  /** Bay pitch in source raster pixels (along a row). */
+  pitchPx: number;
+  /** Frame depth across a face in source raster pixels. */
+  faceWidthPx: number;
+}
+
+export interface PlanRowPlacement {
+  /** "Type A", "Type B", ... */
+  label: string;
+  double: boolean;
+  bays: number;
+  /** Bounding box in source raster pixels (top-left origin). */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface RasterPixels {
@@ -806,6 +824,40 @@ export function detectPlanRows(
   const paired = new Set<number>();
   const entriesByLabel = new Map<string, PlanRowEntry[]>();
   const statsByLabel = new Map<string, { faces: number; labeledFaces: number }>();
+  const placements: PlanRowPlacement[] = [];
+  const addPlacement = (
+    label: string,
+    double: boolean,
+    bays: number,
+    a0: number,
+    a1: number,
+    top: number,
+    bottom: number,
+  ) => {
+    // Horizontal detection runs on the transposed image, so its across
+    // axis is raster y and its along axis is raster x.
+    if (useHorizontal) {
+      placements.push({
+        label,
+        double,
+        bays,
+        x: Math.min(top, bottom),
+        y: Math.min(a0, a1),
+        width: Math.abs(bottom - top),
+        height: Math.abs(a1 - a0),
+      });
+    } else {
+      placements.push({
+        label,
+        double,
+        bays,
+        x: Math.min(a0, a1),
+        y: Math.min(top, bottom),
+        width: Math.abs(a1 - a0),
+        height: Math.abs(bottom - top),
+      });
+    }
+  };
   const addEntry = (label: string, entry: PlanRowEntry) => {
     const entries = entriesByLabel.get(label) ?? [];
     const existing = entries.find((e) => e.double === entry.double && e.bays === entry.bays);
@@ -844,6 +896,15 @@ export function detectPlanRows(
       paired.add(i + 1);
       const label = current.label !== "Type ?" ? current.label : next.label;
       addEntry(label, { double: true, bays: current.face.bays, count: 1 });
+      addPlacement(
+        label,
+        true,
+        current.face.bays,
+        Math.min(current.face.a0, next.face.a0),
+        Math.max(current.face.a1, next.face.a1),
+        Math.min(current.face.top, next.face.top),
+        Math.max(current.face.bottom, next.face.bottom),
+      );
       if (next.label !== label) {
         // Move the partner's stats under the shared label.
         const from = statsByLabel.get(next.label);
@@ -859,6 +920,15 @@ export function detectPlanRows(
     } else {
       paired.add(i);
       addEntry(current.label, { double: false, bays: current.face.bays, count: 1 });
+      addPlacement(
+        current.label,
+        false,
+        current.face.bays,
+        current.face.a0,
+        current.face.a1,
+        current.face.top,
+        current.face.bottom,
+      );
     }
   }
 
@@ -914,5 +984,8 @@ export function detectPlanRows(
     orientation,
     confidence,
     notes,
+    placements,
+    pitchPx: result.pitch,
+    faceWidthPx: result.cellWidth,
   };
 }

@@ -109,7 +109,11 @@ export function extractTypeSpecs(
             ([, name]) => ({ name, x: text.x, y: text.y }),
           ),
         )
-        .sort((a, b) => Math.abs(a.x - elevation.x) - Math.abs(b.x - elevation.x))[0];
+        .sort(
+          (a, b) =>
+            Math.hypot(a.x - elevation.x, a.y - elevation.y) -
+            Math.hypot(b.x - elevation.x, b.y - elevation.y),
+        )[0];
       return {
         label: `Type ${String.fromCharCode(65 + index)}`,
         manufacturer: manufacturer?.name,
@@ -132,12 +136,13 @@ export function extractTypeSpecs(
   }
 
   const usedElevations = new Set<number>();
-  return labels.map((label) => {
+  const usedLabels = new Set(labels.map((label) => label.label));
+  const specs: DigitizedTypeSpec[] = labels.map((label) => {
     let elevationIndex = -1;
     let bestDistance = Infinity;
     analysis.elevations.forEach((elevation, index) => {
       if (usedElevations.has(index)) return;
-      const distance = Math.abs(elevation.x - label.x);
+      const distance = Math.hypot(elevation.x - label.x, elevation.y - label.y);
       if (distance < bestDistance) {
         bestDistance = distance;
         elevationIndex = index;
@@ -160,6 +165,38 @@ export function extractTypeSpecs(
       beamLevelsIn: elevation ? [...elevation.beamElevationsIn] : [],
     };
   });
+
+  // OCR often reads "TYPE B" but misses the "A" on the first elevation.
+  // Give every unused elevation the next unused type letter (A, B, ...)
+  // in drawing order so both types keep their own frame and levels.
+  const unusedElevations = analysis.elevations
+    .map((elevation, index) => ({ elevation, index }))
+    .filter(({ index }) => !usedElevations.has(index))
+    .sort((a, b) => a.elevation.y - b.elevation.y || a.elevation.x - b.elevation.x);
+  let nextLetter = 0;
+  for (const { elevation } of unusedElevations) {
+    let letter = "";
+    while (nextLetter < 26) {
+      letter = String.fromCharCode(65 + nextLetter++);
+      if (!usedLabels.has(`Type ${letter}`)) break;
+    }
+    if (!letter) break;
+    usedLabels.add(`Type ${letter}`);
+    const manufacturer = [...manufacturerWords].sort(
+      (a, b) =>
+        Math.hypot(a.x - elevation.x, a.y - elevation.y) -
+        Math.hypot(b.x - elevation.x, b.y - elevation.y),
+    )[0];
+    specs.push({
+      label: `Type ${letter}`,
+      manufacturer: manufacturer?.name,
+      frameHeightIn: elevation.frameHeightIn ?? undefined,
+      beamLengthIn: elevation.beamLengthIn ?? undefined,
+      frameDepthIn: elevation.frameDepthIn ?? undefined,
+      beamLevelsIn: [...elevation.beamElevationsIn],
+    });
+  }
+  return specs.sort((a, b) => a.label.localeCompare(b.label));
 }
 
 /** Shared spec extraction from positioned words (PDF text layer and/or OCR). */

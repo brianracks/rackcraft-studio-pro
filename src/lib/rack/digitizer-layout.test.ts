@@ -206,6 +206,9 @@ describe("reviewFromDetection", () => {
     orientation: "vertical",
     confidence: "high",
     notes: [],
+    placements: [],
+    pitchPx: 80,
+    faceWidthPx: 32,
   };
 
   it("matches per-type elevation specs by type letter", () => {

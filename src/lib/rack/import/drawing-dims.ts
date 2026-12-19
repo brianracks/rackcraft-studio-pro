@@ -25,6 +25,8 @@ export interface ElevationProposal {
   beamElevationsIn: number[];
   /** Mean x of the level-spacing column, in source text coordinates. */
   x: number;
+  /** Mean y of the level-spacing column, in source text coordinates. */
+  y: number;
 }
 
 export interface DrawingDimensionAnalysis {
@@ -42,8 +44,10 @@ export function analyzeDrawingDimensions(texts: SrcText[]): DrawingDimensionAnal
   const measurements = extractMeasurements(texts);
   const assigned = new Set<ExtractedMeasurement>();
 
-  // Level-spacing columns: inch dimensions sharing roughly the same x,
-  // at least three deep, each a plausible level spacing.
+  // Level-spacing columns: inch dimensions sharing roughly the same x.
+  // A sheet can stack two elevation chains on the same x (Type A above
+  // Type B), so each column is also split wherever the gap between
+  // consecutive labels is much larger than the spacing itself.
   const spacingCandidates = measurements.filter(
     (m) => m.inches >= 18 && m.inches <= 96 && !/'/.test(m.raw),
   );
@@ -55,36 +59,95 @@ export function analyzeDrawingDimensions(texts: SrcText[]): DrawingDimensionAnal
     if (column) column.push(candidate);
     else columns.push([candidate]);
   }
-  const spacingColumns = columns
-    .filter((column) => column.length >= 3)
-    .map((column) => [...column].sort((a, b) => a.y - b.y))
-    .sort((a, b) => a[0].x - b[0].x);
-
+  const chains: ExtractedMeasurement[][] = [];
+  for (const column of columns) {
+    const sorted = [...column].sort((a, b) => a.y - b.y);
+    let chain: ExtractedMeasurement[] = [];
+    let gaps: number[] = [];
+    for (const measurement of sorted) {
+      const prev = chain[chain.length - 1];
+      if (prev) {
+        const gap = Math.abs(measurement.y - prev.y);
+        const medianGap =
+          gaps.length > 0
+            ? [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)]
+            : gap;
+        // A new chain starts on a clear vertical break (a second
+        // elevation below the first on the same dimension line).
+        if (gap > Math.max(36, medianGap * 2.2)) {
+          if (chain.length > 0) chains.push(chain);
+          chain = [];
+          gaps = [];
+        } else {
+          gaps.push(gap);
+        }
+      }
+      chain.push(measurement);
+    }
+    if (chain.length > 0) chains.push(chain);
+  }
   const frameHeights = unique(
     measurements.filter((m) => m.inches >= 120 && m.inches <= 360).map((m) => m.inches),
   ).sort((a, b) => b - a);
-  const beamLengths = unique(
-    measurements
-      .filter((m) => m.inches >= 48 && m.inches <= 168 && /'|ft/.test(m.raw))
-      .map((m) => m.inches),
-  );
-  const depths = unique(
-    measurements
-      .filter((m) => m.inches >= 36 && m.inches <= 60 && !/'/.test(m.raw))
-      .map((m) => m.inches),
-  );
+  const spacingColumns = chains
+    .filter((chain) => {
+      if (chain.length < 2) return false;
+      if (chain.length >= 3) return true;
+      const total = chain.reduce((sum, m) => sum + m.inches, 0);
+      return frameHeights.some((height) => height >= total && height - total <= 48);
+    })
+    .sort(
+      (a, b) =>
+        a[0].x - b[0].x ||
+        a.reduce((sum, m) => sum + m.y, 0) / a.length - b.reduce((sum, m) => sum + m.y, 0) / b.length,
+    );
+
+  // Spacing labels belong to their chains, not to frame/beam/depth callouts.
+  for (const chain of spacingColumns) {
+    for (const measurement of chain) assigned.add(measurement);
+  }
 
   const elevations: ElevationProposal[] = spacingColumns.map((column, index) => {
-    for (const measurement of column) assigned.add(measurement);
     const spacings = column.map((m) => m.inches);
     const total = spacings.reduce((sum, value) => sum + value, 0);
-    // Frame height: the callout closest to (but not under) the spacing sum,
-    // else the tallest frame callout for the first elevation.
+    const centerX = column.reduce((sum, m) => sum + m.x, 0) / column.length;
+    const centerY = column.reduce((sum, m) => sum + m.y, 0) / column.length;
+    // Callouts for one elevation sit beside and above its spacing chain.
+    // Pick the nearest unassigned candidate of each kind to the chain
+    // center so stacked elevations get their own frame/beam/depth.
+    const nearest = (
+      accept: (m: ExtractedMeasurement) => boolean,
+    ): ExtractedMeasurement | null => {
+      let best: ExtractedMeasurement | null = null;
+      let bestDistance = Infinity;
+      for (const measurement of measurements) {
+        if (assigned.has(measurement) || !accept(measurement)) continue;
+        const distance = Math.hypot(measurement.x - centerX, measurement.y - centerY);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = measurement;
+        }
+      }
+      return best;
+    };
+    const frameCallout = nearest((m) => m.inches >= 120 && m.inches <= 360);
     const frameHeightIn =
+      frameCallout?.inches ??
       frameHeights.find((height) => height >= total && height - total <= 48) ??
       frameHeights[index] ??
       frameHeights[0] ??
       null;
+    if (frameCallout) assigned.add(frameCallout);
+    const beamCallout =
+      nearest((m) => m.inches >= 48 && m.inches <= 168 && /'|ft/.test(m.raw)) ??
+      nearest((m) => m.inches >= 48 && m.inches <= 168);
+    if (beamCallout) assigned.add(beamCallout);
+    const depthCallout = nearest(
+      (m) => m.inches >= 36 && m.inches <= 60 && !/'/.test(m.raw),
+    );
+    if (depthCallout) assigned.add(depthCallout);
+    const beamLengthIn = beamCallout?.inches ?? null;
+    const frameDepthIn = depthCallout?.inches ?? null;
     const beamElevationsIn: number[] = [];
     let cumulative = 0;
     for (const spacing of [...spacings].reverse()) {
@@ -94,27 +157,15 @@ export function analyzeDrawingDimensions(texts: SrcText[]): DrawingDimensionAnal
       }
     }
     return {
-      x: column.reduce((sum, m) => sum + m.x, 0) / column.length,
+      x: centerX,
+      y: centerY,
       frameHeightIn,
-      beamLengthIn: beamLengths[0] ?? null,
-      frameDepthIn: depths[0] ?? null,
+      beamLengthIn,
+      frameDepthIn,
       levelSpacingsIn: spacings,
       beamElevationsIn,
     };
   });
-
-  // Mark frame/beam/depth callouts as assigned when an elevation used them.
-  if (elevations.length > 0) {
-    for (const measurement of measurements) {
-      if (
-        elevations.some((elevation) => elevation.frameHeightIn === measurement.inches) ||
-        beamLengths.includes(measurement.inches) ||
-        depths.includes(measurement.inches)
-      ) {
-        assigned.add(measurement);
-      }
-    }
-  }
 
   return {
     measurements,
