@@ -1,4 +1,4 @@
-import { Boxes, Check, Copy, Layers, Plus, Shield, Trash2 } from "lucide-react";
+import { Boxes, Check, ChevronLeft, Copy, Layers, Plus, Shield, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ChoiceStepper, FieldLabel, Input, NativeSelect, NumberStepper } from "@/components/ui/input";
 import {
@@ -96,7 +96,7 @@ function ColorSwatches({
   );
 }
 
-export function Sidebar() {
+export function Sidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const groups = useRackStore((s) => s.groups);
   const activeId = useRackStore((s) => s.activeGroupId);
   const setActiveGroupId = useRackStore((s) => s.setActiveGroupId);
@@ -128,9 +128,23 @@ export function Sidebar() {
         <span className="text-xs font-semibold uppercase tracking-wider text-muted">
           Configuration specs
         </span>
-        <span className="rounded-sm border border-accent/30 bg-accent/10 px-2 py-0.5 font-mono text-[10px] text-accent">
-          {group.id}
-        </span>
+        <div className="flex items-center gap-1">
+          <span className="rounded-sm border border-accent/30 bg-accent/10 px-2 py-0.5 font-mono text-[10px] text-accent">
+            {group.id}
+          </span>
+          {onCollapse ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Collapse configuration specs"
+              aria-expanded={true}
+              title="Collapse configuration specs"
+              onClick={onCollapse}
+            >
+              <ChevronLeft className="size-4" />
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 custom-scroll">

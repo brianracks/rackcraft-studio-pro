@@ -26,13 +26,14 @@ test.describe("RackCraft Studio Pro smoke", () => {
     await openBom(page);
 
     await expect(page.getByText("Price basis:")).toBeVisible();
-    await expect(page.getByLabel("Part number for Upright Frame")).toHaveValue(A1_UPRIGHT_SKU);
-    await expect(page.getByLabel("Part number for Step Beam")).toHaveValue("NB096-40-16-4P");
-    await expect(page.getByLabel("Part number for Wire Decking")).toHaveValue(
+    const table = page.getByRole("table", { name: "Bill of materials" });
+    await expect(table.getByLabel("Part number for Upright Frame")).toHaveValue(A1_UPRIGHT_SKU);
+    await expect(table.getByLabel("Part number for Step Beam")).toHaveValue("NB096-40-16-4P");
+    await expect(table.getByLabel("Part number for Wire Decking")).toHaveValue(
       "NWDS4246-316-6254-WF15",
     );
     await expect(page.getByText("$2,028.12").first()).toBeVisible();
-    await expect(page.getByText("CBOS · cost $86.20")).toBeVisible();
+    await expect(table.getByText("CBOS · cost $86.20")).toBeVisible();
     expect(errors).toEqual([]);
   });
 
@@ -44,7 +45,8 @@ test.describe("RackCraft Studio Pro smoke", () => {
 
     // Set a custom upright number, then resize the frame: it must stay.
     await openBom(page);
-    const uprightPn = page.getByLabel("Part number for Upright Frame");
+    const table = page.getByRole("table", { name: "Bill of materials" });
+    const uprightPn = table.getByLabel("Part number for Upright Frame");
     await uprightPn.fill("SHOP-UPRIGHT-9");
     await expect(uprightPn).toHaveValue("SHOP-UPRIGHT-9");
 
@@ -56,11 +58,10 @@ test.describe("RackCraft Studio Pro smoke", () => {
     await expect(uprightPn).toHaveValue("SHOP-UPRIGHT-9");
 
     // Entering a real CBOS SKU looks up its retail price and clears "custom price".
-    const uprightPrice = page.getByLabel("Unit price for Upright Frame");
+    const uprightPrice = table.getByLabel("Unit price for Upright Frame");
     await uprightPn.fill("NF144-42-1533-0805S3H45");
     await uprightPn.blur();
     await expect(uprightPrice).toHaveValue("144");
-    const table = page.getByRole("table", { name: "Bill of materials" });
     await expect(table.getByText("Custom price", { exact: true })).toHaveCount(0);
 
     // An unknown SKU keeps the price and is marked custom.
@@ -178,7 +179,10 @@ test.describe("RackCraft Studio Pro smoke", () => {
     const bottomNav = page.getByRole("navigation", { name: "Studio views" }).last();
     await expect(bottomNav).toBeVisible();
     await bottomNav.getByRole("button", { name: "BOM" }).click();
-    await expect(page.getByRole("table", { name: "Bill of materials" })).toBeVisible();
+    // Phones get stacked BOM cards; the wide table is hidden.
+    await expect(page.getByRole("table", { name: "Bill of materials" })).toBeHidden();
+    await expect(page.getByRole("heading", { name: "Component quantities" })).toBeVisible();
+    await expect(page.locator("ul li").filter({ hasText: /Upright Frame/ }).first()).toBeVisible();
     await expect(page.getByText("Price basis:")).toBeVisible();
 
     const overflow = await page.evaluate(
@@ -186,6 +190,15 @@ test.describe("RackCraft Studio Pro smoke", () => {
     );
     expect(overflow).toBeLessThanOrEqual(0);
     expect(errors).toEqual([]);
+  });
+
+  test("configuration pane collapses and expands on desktop", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByText("Configuration specs")).toBeVisible();
+    await page.getByRole("button", { name: "Collapse configuration specs" }).click();
+    await expect(page.getByText("Configuration specs")).toBeHidden();
+    await page.getByRole("button", { name: "Expand configuration specs" }).click();
+    await expect(page.getByText("Configuration specs")).toBeVisible();
   });
 
   test("every visible form control and button has an accessible name", async ({ page }) => {

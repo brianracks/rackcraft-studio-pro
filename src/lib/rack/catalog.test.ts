@@ -19,7 +19,7 @@ import {
 import { computeBom } from "./bom.ts";
 import { DEMO_GROUPS } from "./defaults.ts";
 import { hydrateGroup } from "./geometry.ts";
-import { setPriceAnchor } from "./steel.ts";
+import { referenceWeightLb, setPriceAnchor } from "./steel.ts";
 import { DEFAULT_PART_NUMBERS, DEFAULT_UNIT_PRICES } from "./types.ts";
 
 describe("CBOS catalog", () => {
@@ -90,6 +90,78 @@ describe("CBOS catalog", () => {
     assert.equal(protector?.unitPrice, 45);
     // 6×123 + 16×35.17 + 16×26.15 + 12×3.25 + 6×45
     assert.equal(grandTotal, 2028.12);
+  });
+
+  it("migrates an older saved design to catalog SKUs and prices", () => {
+    const legacy = {
+      ...structuredClone(DEMO_GROUPS[0]),
+      partNumbers: {
+        upright: "UP-96-42",
+        beam: "BM-96-40",
+        wireDeck: "WD-4246-FL",
+        rowSpacer: "RS-12-HD",
+        anchor: "ANC-12-4",
+        safetyPin: "PIN-U-LOCK",
+        columnProtector: "CP-12-BOOT",
+        endProtector: "EAP-42",
+      },
+      unitPrices: {
+        upright: 185,
+        beam: 48.5,
+        wireDeck: 22,
+        rowSpacer: 8.5,
+        anchor: 3.25,
+        safetyPin: 0.75,
+        columnProtector: 28,
+        endProtector: 185,
+      },
+      partNumberSource: undefined,
+      priceSource: undefined,
+      priceAnchors: undefined,
+    };
+    const g = hydrateGroup(legacy, 0);
+    assert.equal(g.partNumbers.upright, "NF096-42-1533-0805S3H45");
+    assert.equal(g.partNumbers.beam, "NB096-40-16-4P");
+    assert.equal(g.partNumbers.columnProtector, "CCP12");
+    assert.equal(g.unitPrices.upright, 123);
+    assert.equal(g.unitPrices.beam, 35.17);
+    assert.equal(g.priceSource?.upright, "catalog");
+    assert.equal(g.partNumberSource?.upright, "auto");
+  });
+
+  it("keeps a hand-edited price from an older saved design as manual", () => {
+    const legacy = {
+      ...structuredClone(DEMO_GROUPS[0]),
+      partNumbers: {
+        upright: "UP-96-42",
+        beam: "BM-96-40",
+        wireDeck: "WD-4246-FL",
+        rowSpacer: "RS-12-HD",
+        anchor: "ANC-12-4",
+        safetyPin: "PIN-U-LOCK",
+        columnProtector: "CP-12-BOOT",
+        endProtector: "EAP-42",
+      },
+      unitPrices: {
+        upright: 200,
+        beam: 48.5,
+        wireDeck: 22,
+        rowSpacer: 8.5,
+        anchor: 3.25,
+        safetyPin: 0.75,
+        columnProtector: 28,
+        endProtector: 185,
+      },
+      // setPriceAnchor() used to record an edited price as a custom anchor.
+      priceAnchors: { upright: { price: 200, weightLb: referenceWeightLb("upright") } },
+      partNumberSource: undefined,
+      priceSource: undefined,
+    };
+    const g = hydrateGroup(legacy, 0);
+    assert.equal(g.priceSource?.upright, "manual");
+    assert.equal(g.unitPrices.upright, 200);
+    // Part numbers still migrate to the CBOS SKUs.
+    assert.equal(g.partNumbers.upright, "NF096-42-1533-0805S3H45");
   });
 
   it("marks an edited price as manual and keeps it instead of catalog retail", () => {
