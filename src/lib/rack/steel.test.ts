@@ -65,11 +65,11 @@ function group(overrides: Partial<ConfigGroup> = {}): ConfigGroup {
 }
 
 describe("steel prices", () => {
-  it("keeps the 10 ft guard rail at $62 and scales shorter rails", () => {
-    assert.equal(guardRailUnitPrice(10), 62);
-    assert.equal(guardRailUnitPrice(8), 49.6);
-    assert.equal(guardRailUnitPrice(5), 31);
-    assert.equal(guardRailUnitPrice(2), 12.4);
+  it("prices guard rails from the CBOS catalog", () => {
+    assert.equal(guardRailUnitPrice(10), 245.45);
+    assert.equal(guardRailUnitPrice(8), 210);
+    assert.equal(guardRailUnitPrice(5), 143.18);
+    assert.equal(guardRailUnitPrice(2), 72.27);
     assert.equal(guardRailWeightLb(10), 35);
   });
 

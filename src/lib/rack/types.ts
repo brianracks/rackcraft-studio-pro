@@ -1,3 +1,17 @@
+import {
+  ANCHOR_SKU,
+  CATALOG_PRICE_SOURCE,
+  COLUMN_PROTECTOR_SKU,
+  catalogRetail,
+  findBeamSku,
+  findEndProtectorSku,
+  findRowSpacerSku,
+  findUprightSku,
+  findWireDeckSku,
+} from "./catalog.ts";
+
+export { CATALOG_PRICE_SOURCE };
+
 export type Manufacturer =
   | "UMH"
   | "Nucor"
@@ -106,6 +120,11 @@ export type PartKey =
 export type PartCatalog = Record<PartKey, string>;
 export type PriceCatalog = Record<PartKey, number>;
 
+/** Where a part number came from: auto-generated for the size, or typed by hand. */
+export type PartNumberSource = "auto" | "manual";
+/** Where a unit price came from: the CBOS catalog retail, or a hand-set price. */
+export type PriceSourceMode = "catalog" | "manual";
+
 /** A unit price that belongs to one steel weight. Other sizes scale from it. */
 export interface PriceAnchor {
   price: number;
@@ -141,6 +160,10 @@ export interface ConfigGroup {
   bayOverrides?: Record<string, BayOverride>;
   partNumbers: PartCatalog;
   unitPrices: PriceCatalog;
+  /** Manual part numbers stay as entered when the frame/beam/deck size changes. */
+  partNumberSource?: Partial<Record<PartKey, PartNumberSource>>;
+  /** Hand-set prices stay anchored to steel weight; catalog prices follow the CBOS SKU. */
+  priceSource?: Partial<Record<PartKey, PriceSourceMode>>;
   /** Set when a price is edited or aligned. Missing on designs saved before steel pricing. */
   priceAnchors?: Partial<Record<PartKey, PriceAnchor>>;
 }
@@ -231,6 +254,10 @@ export interface BomLine {
   unitPrice: number;
   /** Steel in one piece, when this component is sized. */
   weightLb: number | null;
+  /** CBOS purchase-list cost for the row's SKU, when known. */
+  catalogCost?: number | null;
+  /** Where the unit price came from: CBOS retail, a hand-set price, or the app's estimate. */
+  priceSource?: "catalog" | "manual" | "estimate";
   lineTotal: number;
 }
 
@@ -322,24 +349,30 @@ export const TABS: { id: TabId; label: string; short: string }[] = [
   { id: "ocr", label: "Spec Digitizer", short: "Digitizer" },
 ];
 
+/**
+ * Default catalog: the A1 starter (96" × 42" frame, 96" 4" face 4-pin beam,
+ * 42" × 46" deck, 12" spacer) resolved to Source 4's CBOS SKUs and retail
+ * prices. See `catalog.ts` / `catalog-data.ts`.
+ */
 export const DEFAULT_PART_NUMBERS: PartCatalog = {
-  upright: "UP-192-42",
-  beam: "BM-144-55",
-  wireDeck: "WD-4246-FL",
-  rowSpacer: "RS-12-HD",
-  anchor: "ANC-12-4",
+  upright: findUprightSku(96, 42) ?? "UP-96-42",
+  beam: findBeamSku(96, 4, 4) ?? "BM-96-40",
+  wireDeck: findWireDeckSku(42, 46) ?? "WD-4246-FL",
+  rowSpacer: findRowSpacerSku(12) ?? "RS-12-HD",
+  anchor: ANCHOR_SKU,
+  // Not in the accepted CBOS mapping yet — stays as the app's pin SKU.
   safetyPin: "PIN-U-LOCK",
-  columnProtector: "CP-12-BOOT",
-  endProtector: "EAP-42",
+  columnProtector: COLUMN_PROTECTOR_SKU,
+  endProtector: findEndProtectorSku(42) ?? "EAP-42",
 };
 
 export const DEFAULT_UNIT_PRICES: PriceCatalog = {
-  upright: 185,
-  beam: 48.5,
-  wireDeck: 22,
-  rowSpacer: 8.5,
-  anchor: 3.25,
+  upright: catalogRetail(DEFAULT_PART_NUMBERS.upright) ?? 185,
+  beam: catalogRetail(DEFAULT_PART_NUMBERS.beam) ?? 48.5,
+  wireDeck: catalogRetail(DEFAULT_PART_NUMBERS.wireDeck) ?? 22,
+  rowSpacer: catalogRetail(DEFAULT_PART_NUMBERS.rowSpacer) ?? 8.5,
+  anchor: catalogRetail(DEFAULT_PART_NUMBERS.anchor) ?? 3.25,
   safetyPin: 0.75,
-  columnProtector: 28,
-  endProtector: 185,
+  columnProtector: catalogRetail(DEFAULT_PART_NUMBERS.columnProtector) ?? 28,
+  endProtector: catalogRetail(DEFAULT_PART_NUMBERS.endProtector) ?? 185,
 };

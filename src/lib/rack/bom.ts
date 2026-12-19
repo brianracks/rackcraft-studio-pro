@@ -3,6 +3,14 @@ import { fenceBomTotals, gateBomTotals } from "./chain-link.ts";
 import { guardRailSpec } from "./guard-rail.ts";
 import { manualLineToBom } from "./manual-bom.ts";
 import { beamSpecPartNumber, bomPartNumber } from "./part-numbers.ts";
+import {
+  BOLLARD_SKU,
+  catalogEntry,
+  catalogRetail,
+  findEndProtectorSku,
+  guardRailPostSku,
+  guardRailRailSku,
+} from "./catalog.ts";
 import { beamSpecTotals, resolveBay } from "./bay-config.ts";
 import {
   beamQuoteUnitPrice,
@@ -16,13 +24,53 @@ import {
 } from "./steel.ts";
 import type { BomLine, ChainLinkFence, ConfigGroup, ManualBomLine, PartKey, SafetyElement } from "./types.ts";
 
+function safetyPrice(sku: string, fallback: number): number {
+  return catalogRetail(sku) ?? fallback;
+}
+
 const SAFETY_PRICES = {
-  sgrPost: { partNo: "CS-1", price: 35, label: "SGR Post", desc: '19" H guard-rail post' },
-  sgrRail: { partNo: "GR-10", price: 62, label: "SGR Rail", desc: "Heavy-duty single rail" },
-  dgrPost: { partNo: "CS-2", price: 45, label: "DGR Post", desc: '43" H guard-rail post' },
-  dgrRail: { partNo: "GR-10", price: 62, label: "DGR Rail", desc: "Heavy-duty double rail" },
-  bollard: { partNo: "BOL-42", price: 75, label: "Safety Bollard", desc: '42" H yellow post' },
+  sgrPost: {
+    partNo: guardRailPostSku(false),
+    price: safetyPrice(guardRailPostSku(false), 35),
+    label: "SGR Post",
+    desc: '19" H guard-rail post',
+  },
+  sgrRail: {
+    partNo: guardRailRailSku(10),
+    price: safetyPrice(guardRailRailSku(10), 62),
+    label: "SGR Rail",
+    desc: "Heavy-duty single rail",
+  },
+  dgrPost: {
+    partNo: guardRailPostSku(true),
+    price: safetyPrice(guardRailPostSku(true), 45),
+    label: "DGR Post",
+    desc: '43" H guard-rail post',
+  },
+  dgrRail: {
+    partNo: guardRailRailSku(10),
+    price: safetyPrice(guardRailRailSku(10), 62),
+    label: "DGR Rail",
+    desc: "Heavy-duty double rail",
+  },
+  bollard: {
+    partNo: BOLLARD_SKU,
+    price: safetyPrice(BOLLARD_SKU, 75),
+    label: "Safety Bollard",
+    desc: '4" × 42" carbon-steel bollard',
+  },
 } as const;
+
+function priceInfo(partNo: string, manual: boolean, estimateFallback = false): {
+  catalogCost: number | null;
+  priceSource: "catalog" | "manual" | "estimate";
+} {
+  const entry = catalogEntry(partNo);
+  const catalogCost = entry?.cost ?? null;
+  if (manual) return { catalogCost, priceSource: "manual" };
+  if (entry && entry.retail != null) return { catalogCost, priceSource: "catalog" };
+  return { catalogCost, priceSource: estimateFallback ? "estimate" : "estimate" };
+}
 
 export function computeBom(
   groups: ConfigGroup[],
@@ -64,6 +112,9 @@ export function computeBom(
     const totalAnchors = totalUprights * 2;
     const totalColProt = group.hasColumnProtectors ? totalUprights : 0;
     const totalEndProt = group.hasEndProtectors ? rowsCount * 2 : 0;
+    const endProtectorDepth = findEndProtectorSku(group.uprightDepth)
+      ? Math.round(group.uprightDepth)
+      : 42;
 
     const parts: Array<{
       type: string;
@@ -93,7 +144,7 @@ export function computeBom(
       },
       {
         type: "Floor Concrete Anchor",
-        desc: `1/2" × 4-1/4" Wedge Anchor Bolt`,
+        desc: '1/2" × 4-1/2" screw anchor (Hilti H-EZ)',
         key: "anchor",
         qty: totalAnchors,
       },
@@ -105,7 +156,7 @@ export function computeBom(
       },
       {
         type: "End-of-Aisle Protector",
-        desc: '42" aisle-end barrier',
+        desc: `${endProtectorDepth}" double-sided aisle-end barrier`,
         key: "endProtector",
         qty: totalEndProt,
       },
@@ -118,6 +169,7 @@ export function computeBom(
         const faceIn = Number.parseFloat(spec.faceHeight) || 5;
         const unitPrice = beamQuoteUnitPrice(group, spec.beamLength, faceIn);
         const lineTotal = spec.qty * unitPrice;
+        const partNo = beamSpecPartNumber(group, spec.beamLength, faceIn);
         grandTotal += lineTotal;
         lines.push({
           groupId: group.id,
@@ -125,10 +177,11 @@ export function computeBom(
           type: "Step Beam",
           description: `${spec.beamLength}" L x ${spec.faceHeight} face Step Beam (${group.beamCapacity.toLocaleString()} lbs rating)`,
           partKey: "beam",
-          partNo: beamSpecPartNumber(group, spec.beamLength, faceIn),
+          partNo,
           qty: spec.qty,
           unitPrice,
           weightLb: beamWeightLb(spec.beamLength, faceIn),
+          ...priceInfo(partNo, group.priceSource?.beam === "manual"),
           lineTotal,
         });
       }
@@ -152,6 +205,7 @@ export function computeBom(
         qty: p.qty,
         unitPrice,
         weightLb,
+        ...priceInfo(partNo, group.priceSource?.[partKey] === "manual"),
         lineTotal,
       });
       if (p.key === "upright") emitBeamLines();
@@ -202,6 +256,7 @@ export function computeBom(
       qty,
       unitPrice,
       weightLb,
+      ...priceInfo(partNo, false),
       lineTotal,
     });
   };
@@ -283,6 +338,8 @@ export function computeBom(
         qty,
         unitPrice,
         weightLb: null,
+        catalogCost: null,
+        priceSource: "estimate",
         lineTotal,
       });
     };
@@ -349,6 +406,8 @@ export function computeBom(
         qty: gate.count,
         unitPrice,
         weightLb: null,
+        catalogCost: null,
+        priceSource: "estimate",
         lineTotal,
       });
     };

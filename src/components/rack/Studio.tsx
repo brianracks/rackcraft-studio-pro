@@ -1,6 +1,7 @@
 import {
   Box,
   Calculator,
+  ChevronRight,
   Compass,
   Map,
   Sparkles,
@@ -10,6 +11,7 @@ import { Toaster } from "sonner";
 import { Header } from "@/components/rack/Header";
 import { ElevationView } from "@/components/rack/ElevationView";
 import { Sidebar } from "@/components/rack/Sidebar";
+import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
 import { TABS, type TabId } from "@/lib/rack/types";
 import { useRackStore } from "@/lib/rack/store";
@@ -117,6 +119,7 @@ function ThreeFallback() {
 
 export function Studio() {
   const [specsOpen, setSpecsOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // Phones/tablets use the specs bottom sheet instead of the docked sidebar.
   const [dockSidebar, setDockSidebar] = useState(
     () => typeof window === "undefined" || !window.matchMedia("(max-width: 1023px)").matches,
@@ -173,8 +176,30 @@ export function Studio() {
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
       <Header onOpenSpecs={() => setSpecsOpen(true)} />
       <div className="flex min-h-0 flex-1">
-        <aside className="no-print hidden w-96 shrink-0 border-r border-border lg:flex">
-          {dockSidebar ? <Sidebar /> : null}
+        <aside
+          className={cn(
+            "no-print hidden shrink-0 flex-col border-r border-border transition-[width] duration-150 lg:flex",
+            sidebarCollapsed ? "w-12" : "w-96",
+          )}
+        >
+          {dockSidebar ? (
+            sidebarCollapsed ? (
+              <div className="flex w-full justify-center pt-3">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Expand configuration specs"
+                  aria-expanded={false}
+                  title="Expand configuration specs"
+                  onClick={() => setSidebarCollapsed(false)}
+                >
+                  <ChevronRight className="size-4" />
+                </Button>
+              </div>
+            ) : (
+              <Sidebar onCollapse={() => setSidebarCollapsed(true)} />
+            )
+          ) : null}
         </aside>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TabBar placement="top" />

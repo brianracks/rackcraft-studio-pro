@@ -20,7 +20,12 @@ import { sameFloorPlanItem } from "./plan-select";
 import { newManualBomLine, sanitizeManualBomLines } from "./manual-bom";
 import { deleteWallSegments, sanitizeFacility, sanitizeOutline } from "./plan-draw";
 import { designFingerprint, findDesign, freshDesignSnapshot, loadProjectLibrary, migrateRackPersistState } from "./projects";
-import { refreshPartNumbers } from "./part-numbers";
+import {
+  autoPartNumberFor,
+  isAutoPartNumber,
+  refreshPartNumbers,
+} from "./part-numbers";
+import { catalogEntry } from "./catalog";
 import { alignUnitPrices, setPriceAnchor } from "./steel";
 import type { AppliedImport, PlanBackdrop } from "./import/types";
 import type {
@@ -1266,11 +1271,29 @@ export const useRackStore = create<RackStore>()(
         clearPlanOverlayStorage();
       },
 
-      updatePartNumber: (groupId, key, val) =>
+      updatePartNumber: (groupId: string, key: PartKey, val: string) =>
         setDesign({
           groups: get().groups.map((g) => {
             if (g.id !== groupId) return g;
-            const next = { ...g, partNumbers: { ...g.partNumbers, [key]: val } };
+            const manual = !isAutoPartNumber(g, key, val);
+            const next: ConfigGroup = {
+              ...g,
+              partNumbers: {
+                ...g.partNumbers,
+                [key]: manual ? val : autoPartNumberFor(g, key),
+              },
+              partNumberSource: {
+                ...(g.partNumberSource ?? {}),
+                [key]: manual ? "manual" : "auto",
+              },
+            };
+            // Changing the SKU to one CBOS knows reprices the row from the
+            // catalog; an unknown SKU keeps the price and is marked custom.
+            const priceSource = { ...(next.priceSource ?? {}) };
+            const entry = catalogEntry(next.partNumbers[key]);
+            if (entry && entry.retail != null) priceSource[key] = "catalog";
+            else if (manual) priceSource[key] = "manual";
+            next.priceSource = priceSource;
             const priced = alignUnitPrices(next, g);
             return {
               ...next,
@@ -1280,12 +1303,17 @@ export const useRackStore = create<RackStore>()(
           }),
         }),
 
-      updateUnitPrice: (groupId, key, val) =>
+      updateUnitPrice: (groupId: string, key: PartKey, val: number) =>
         setDesign({
           groups: get().groups.map((g) => {
             if (g.id !== groupId) return g;
             const priced = setPriceAnchor(g, key, val);
-            return { ...g, unitPrices: priced.unitPrices, priceAnchors: priced.priceAnchors };
+            return {
+              ...g,
+              unitPrices: priced.unitPrices,
+              priceAnchors: priced.priceAnchors,
+              priceSource: { ...(g.priceSource ?? {}), [key]: "manual" },
+            };
           }),
         }),
 

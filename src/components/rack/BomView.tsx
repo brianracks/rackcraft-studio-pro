@@ -1,10 +1,11 @@
 import { Plus, Trash2 } from "lucide-react";
 import { computeBom } from "@/lib/rack/bom";
+import { catalogEntry } from "@/lib/rack/catalog";
 import { fenceLayout } from "@/lib/rack/chain-link";
 import { formatPlanLength, planSegmentLengths } from "@/lib/rack/plan-draw";
 import { getRowMultiplicity, groupPalletPositions } from "@/lib/rack/geometry";
 import { useRackStore } from "@/lib/rack/store";
-import type { Facility, PartKey } from "@/lib/rack/types";
+import { CATALOG_PRICE_SOURCE, type Facility, type PartKey } from "@/lib/rack/types";
 
 const GROUP_KEYS: PartKey[] = [
   "upright",
@@ -50,30 +51,142 @@ export function BomView() {
             <span className="font-mono text-2xl font-semibold tabular-nums text-accent">
               ${grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
+            <span className="mt-1 block text-[10px] text-muted">Estimates only</span>
           </div>
         </div>
 
+        <p className="rounded-lg border border-border bg-surface px-3 py-2 text-[11px] leading-relaxed text-muted">
+          <span className="font-semibold text-foreground">Price basis:</span> unit prices default to
+          CBOS retail ({CATALOG_PRICE_SOURCE}); costs shown under part numbers are CBOS
+          purchase-list costs. A price you edit is kept as a custom price. Chain-link fence and gate
+          lines are placeholders.
+        </p>
+
         <WallLengths facility={facility} />
-        <div className="overflow-hidden rounded-xl border border-border bg-surface">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+        {/* Phone: stacked cards, no sideways scroll. Desktop keeps the table. */}
+        <ul className="space-y-3 sm:hidden">
+          {generated.map((line) => {
+            const editable = isGroupKey(line.partKey) && line.groupId !== "SAFETY";
+            const entry = catalogEntry(line.partNo);
+            const customPrice = line.priceSource === "manual";
+            return (
+              <li
+                key={`card-${line.groupId}-${line.partKey}-${line.description}`}
+                className="rounded-xl border border-border bg-surface p-3"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-accent">
+                      {line.type}{" "}
+                      <span className="font-normal text-muted">({line.groupId})</span>
+                    </p>
+                    <p className="mt-0.5 text-xs text-muted">{line.description}</p>
+                  </div>
+                  <p className="shrink-0 font-mono text-base font-semibold tabular-nums text-accent">
+                    ${line.lineTotal.toFixed(2)}
+                  </p>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-sm tabular-nums">
+                  <span className="font-semibold">{line.qty.toLocaleString()}</span>
+                  <span className="text-muted">×</span>
+                  {editable ? (
+                    <input
+                      aria-label={`Unit price for ${line.type}`}
+                      type="number"
+                      step={0.25}
+                      inputMode="decimal"
+                      value={line.unitPrice}
+                      onChange={(e) =>
+                        updateUnitPrice(
+                          line.groupId,
+                          line.partKey as PartKey,
+                          Number.parseFloat(e.target.value) || 0,
+                        )
+                      }
+                      className="h-11 w-24 rounded-md border border-border bg-background px-2 text-right font-mono text-sm text-accent"
+                    />
+                  ) : (
+                    <span>${line.unitPrice.toFixed(2)}</span>
+                  )}
+                  {line.weightLb != null ? (
+                    <span className="text-xs text-muted">· {line.weightLb.toFixed(1)} lb steel</span>
+                  ) : null}
+                </div>
+                {customPrice ? (
+                  <p className="mt-1 text-[10px] font-semibold text-warn">Custom price</p>
+                ) : null}
+                <div className="mt-2">
+                  {editable ? (
+                    <input
+                      aria-label={`Part number for ${line.type}`}
+                      value={line.partNo}
+                      onChange={(e) =>
+                        updatePartNumber(line.groupId, line.partKey as PartKey, e.target.value)
+                      }
+                      className="h-11 w-full rounded-md border border-border bg-background px-3 font-mono text-sm"
+                    />
+                  ) : (
+                    <span className="font-mono text-xs text-muted">{line.partNo}</span>
+                  )}
+                  <span className="mt-1 block text-[10px] leading-tight text-muted">
+                    {entry ? (
+                      <>
+                        <span className="font-semibold text-accent">CBOS</span>
+                        {entry.cost != null ? ` · cost $${entry.cost.toFixed(2)}` : " · price pending"}
+                      </>
+                    ) : line.priceSource === "estimate" ? (
+                      "Estimate (not in CBOS)"
+                    ) : (
+                      "Not in CBOS · custom SKU"
+                    )}
+                  </span>
+                </div>
+              </li>
+            );
+          })}
+          {generated.length === 0 ? (
+            <li className="rounded-xl border border-border bg-surface p-8 text-center text-sm text-muted">
+              Turn on at least one group in the floor plan to build a BOM.
+            </li>
+          ) : (
+            <li className="flex items-center justify-between rounded-xl border border-border bg-surface-elevated p-3">
+              <span className="text-sm font-semibold">Estimated total</span>
+              <span className="font-mono text-lg font-semibold tabular-nums text-accent">
+                ${grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </li>
+          )}
+        </ul>
+        <div className="hidden overflow-hidden rounded-xl border border-border bg-surface sm:block">
+          <p className="border-b border-border px-3 py-2 text-[11px] text-muted xl:hidden">
+            Scroll the table sideways for every column — Component and Total stay pinned.
+          </p>
+          <div className="overflow-x-auto custom-scroll">
+            <table aria-label="Bill of materials" className="w-full min-w-[860px] text-left text-xs">
               <thead className="border-b border-border bg-surface-elevated text-muted">
                 <tr>
-                  <th className="p-3 font-medium">Component</th>
-                  <th className="p-3 font-medium">Description</th>
-                  <th className="p-3 font-medium">Part number</th>
-                  <th className="p-3 text-center font-medium">Qty</th>
-                  <th className="p-3 text-right font-medium">Steel</th>
-                  <th className="p-3 text-right font-medium">Unit</th>
-                  <th className="p-3 text-right font-medium">Total</th>
+                  <th scope="col" className="sticky left-0 z-20 bg-surface-elevated p-3 font-medium">
+                    Component
+                  </th>
+                  <th scope="col" className="p-3 font-medium">Description</th>
+                  <th scope="col" className="p-3 font-medium">Part number</th>
+                  <th scope="col" className="p-3 text-center font-medium">Qty</th>
+                  <th scope="col" className="p-3 text-right font-medium">Steel</th>
+                  <th scope="col" className="p-3 text-right font-medium">Unit</th>
+                  <th scope="col" className="sticky right-0 z-20 bg-surface-elevated p-3 text-right font-medium">
+                    Total
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {generated.map((line) => {
                   const editable = isGroupKey(line.partKey) && line.groupId !== "SAFETY";
+                  const entry = catalogEntry(line.partNo);
+                  const customPrice = line.priceSource === "manual";
+                  const estimate = line.priceSource === "estimate";
                   return (
                     <tr key={`${line.groupId}-${line.partKey}-${line.description}`} className="border-b border-border/70">
-                      <td className="p-3 font-semibold text-accent">
+                      <td className="sticky left-0 z-10 bg-surface p-3 font-semibold text-accent">
                         {line.type}{" "}
                         <span className="font-normal text-muted">({line.groupId})</span>
                       </td>
@@ -81,15 +194,28 @@ export function BomView() {
                       <td className="p-3">
                         {editable ? (
                           <input
+                            aria-label={`Part number for ${line.type}`}
                             value={line.partNo}
                             onChange={(e) =>
                               updatePartNumber(line.groupId, line.partKey as PartKey, e.target.value)
                             }
-                            className="h-8 w-36 rounded-md border border-border bg-background px-2 font-mono text-xs"
+                            className="h-8 w-44 rounded-md border border-border bg-background px-2 font-mono text-xs"
                           />
                         ) : (
                           <span className="font-mono">{line.partNo}</span>
                         )}
+                        <span className="mt-1 block text-[10px] leading-tight text-muted">
+                          {entry ? (
+                            <>
+                              <span className="font-semibold text-accent">CBOS</span>
+                              {entry.cost != null ? ` · cost $${entry.cost.toFixed(2)}` : " · price pending"}
+                            </>
+                          ) : estimate ? (
+                            "Estimate (not in CBOS)"
+                          ) : (
+                            "Not in CBOS · custom SKU"
+                          )}
+                        </span>
                       </td>
                       <td className="p-3 text-center font-mono font-semibold tabular-nums">
                         {line.qty.toLocaleString()}
@@ -100,6 +226,7 @@ export function BomView() {
                       <td className="p-3 text-right">
                         {editable ? (
                           <input
+                            aria-label={`Unit price for ${line.type}`}
                             type="number"
                             step={0.25}
                             value={line.unitPrice}
@@ -115,8 +242,13 @@ export function BomView() {
                         ) : (
                           <span className="font-mono tabular-nums">${line.unitPrice.toFixed(2)}</span>
                         )}
+                        {customPrice ? (
+                          <span className="mt-1 block text-[10px] font-semibold leading-tight text-warn">
+                            Custom price
+                          </span>
+                        ) : null}
                       </td>
-                      <td className="p-3 text-right font-mono font-semibold tabular-nums text-accent">
+                      <td className="sticky right-0 z-10 bg-surface p-3 text-right font-mono font-semibold tabular-nums text-accent">
                         ${line.lineTotal.toFixed(2)}
                       </td>
                     </tr>

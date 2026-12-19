@@ -122,9 +122,9 @@ describe("per-bay configuration", () => {
     const standard = beams.find((line) => line.description.startsWith('96"'));
     const long = beams.find((line) => line.description.startsWith('144"'));
     assert.equal(standard?.qty, 4); // bay 1: 2 levels x 2 beams
-    assert.equal(standard?.partNo, "BM-96-40");
+    assert.equal(standard?.partNo, "NB096-40-16-4P");
     assert.equal(long?.qty, 2); // bay 2: 1 level x 2 beams
-    assert.equal(long?.partNo, "BM-144-60");
+    assert.equal(long?.partNo, "NB144-60-14-4P");
     assert.ok((long?.unitPrice ?? 0) > (standard?.unitPrice ?? 0));
   });
 
