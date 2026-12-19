@@ -245,7 +245,6 @@ export function DigitizerView() {
   const [review, setReview] = useState<DigitizerTypeReview[] | null>(null);
   const [typeSpecs, setTypeSpecs] = useState<DigitizedTypeSpec[]>([]);
   const [scope, setScope] = useState<"add" | "replace">("add");
-  const [confirmReplace, setConfirmReplace] = useState(false);
   const [appliedKey, setAppliedKey] = useState<string | null>(null);
   const editedRef = useRef(false);
 
@@ -281,7 +280,6 @@ export function DigitizerView() {
 
   function editReview(next: DigitizerTypeReview[]) {
     editedRef.current = true;
-    setConfirmReplace(false);
     setReview(next);
   }
 
@@ -298,7 +296,6 @@ export function DigitizerView() {
     setPlanLayout(null);
     setReview(null);
     setTypeSpecs([]);
-    setConfirmReplace(false);
     setAppliedKey(null);
     editedRef.current = false;
     try {
@@ -430,7 +427,11 @@ export function DigitizerView() {
           }
         }
       }
-      toast.success(detected ? "Rows, bays, and specs digitized" : "Specs digitized");
+      toast.success(
+        detected
+          ? "Layout digitized — review, then tap Apply to floor plan"
+          : "Specs digitized — tap Apply to active group",
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not read that file.";
       setError(message);
@@ -450,19 +451,19 @@ export function DigitizerView() {
 
   function applyReview() {
     if (previewGroups.length === 0 || alreadyApplied) return;
-    if (scope === "replace" && !confirmReplace) {
-      setConfirmReplace(true);
-      return;
-    }
     applyLayout(previewGroups, scope, planLayout?.facility);
     setAppliedKey(reviewKey);
-    setConfirmReplace(false);
-    setTab("bom");
-    toast.success(
-      scope === "replace"
-        ? "Digitized rows replaced the rack groups — quantities in BOM"
-        : "Digitized rows added as new groups — quantities in BOM",
-    );
+    if (planLayout && scope === "replace") {
+      setTab("floorplan");
+      toast.success("Floor plan, rack orientation, specs and beam elevations updated");
+    } else {
+      setTab("bom");
+      toast.success(
+        scope === "replace"
+          ? "Digitized rows replaced the rack groups — quantities in BOM"
+          : "Digitized rows added as new groups — quantities in BOM",
+      );
+    }
   }
 
   const totalBayFaces = review?.reduce((sum, type) => sum + bayFacesOf(type.rows), 0) ?? 0;
@@ -900,7 +901,6 @@ export function DigitizerView() {
                   }`}
                   onClick={() => {
                     setScope("add");
-                    setConfirmReplace(false);
                   }}
                 >
                   Add as new groups — keep {groups.length} current group{groups.length === 1 ? "" : "s"}
@@ -913,7 +913,6 @@ export function DigitizerView() {
                   }`}
                   onClick={() => {
                     setScope("replace");
-                    setConfirmReplace(false);
                   }}
                 >
                   Replace {groups.length} current rack group{groups.length === 1 ? "" : "s"}
@@ -929,10 +928,8 @@ export function DigitizerView() {
                 {alreadyApplied
                   ? "Applied — edit counts to apply again"
                   : scope === "replace"
-                    ? confirmReplace
-                      ? `Tap again to replace ${groups.length} rack group${groups.length === 1 ? "" : "s"} (undo available)`
-                      : "Replace rack groups with digitized rows"
-                    : "Add digitized rows as new groups"}
+                    ? "Apply to floor plan — replace current racks"
+                    : "Apply to floor plan — add as new groups"}
               </Button>
               {specs ? (
                 <Button
@@ -964,6 +961,31 @@ export function DigitizerView() {
           </Button>
         ) : null}
       </div>
+
+      {review !== null && !busy && !error ? (
+        <div className="sticky bottom-0 z-20 -mx-4 -mb-4 mt-4 border-t border-border bg-surface/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:-mb-6 sm:px-6">
+          <div className="mx-auto flex max-w-3xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-muted">
+              {planLayout
+                ? `Building ${formatPlanLength(planLayout.facility.widthFt)} × ${formatPlanLength(planLayout.facility.lengthFt)} · ${totalBayFaces} bay faces · applies to floor plan, racks, specs and levels`
+                : `${totalBayFaces} bay faces · applies digitized rows and specs`}
+            </p>
+            <Button
+              type="button"
+              className="h-12 w-full sm:w-auto sm:shrink-0"
+              disabled={previewGroups.length === 0 || alreadyApplied}
+              onClick={applyReview}
+            >
+              <Check className="size-4" />
+              {alreadyApplied
+                ? "Applied — edit counts to apply again"
+                : scope === "replace"
+                  ? "Apply to floor plan — replace current racks"
+                  : "Apply to floor plan — add as new groups"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
