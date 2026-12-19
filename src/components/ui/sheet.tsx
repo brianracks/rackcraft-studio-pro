@@ -27,7 +27,11 @@ export function Sheet({
           <div className="flex items-center justify-between border-b border-border px-4 py-2 sm:py-3">
           <span aria-hidden="true" className="absolute top-1.5 left-1/2 h-1 w-10 -translate-x-1/2 rounded-full bg-border sm:hidden" />
             <Dialog.Title className="text-sm font-semibold">{title}</Dialog.Title>
-            <Dialog.Close className="inline-flex size-11 items-center justify-center rounded-md text-muted hover:bg-surface-elevated hover:text-foreground sm:size-9">
+            <Dialog.Description className="sr-only">{title}</Dialog.Description>
+            <Dialog.Close
+              aria-label="Close"
+              className="inline-flex size-11 items-center justify-center rounded-md text-muted hover:bg-surface-elevated hover:text-foreground sm:size-9"
+            >
               <X className="size-4" />
             </Dialog.Close>
           </div>

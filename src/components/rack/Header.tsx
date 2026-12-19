@@ -1,7 +1,8 @@
-import { ChevronDown, Download, FilePlus2, FolderOpen, Menu, Plus, Printer, Redo2, RotateCcw, Save, Undo2, Upload } from "lucide-react";
+import { ChevronDown, Download, Ellipsis, FilePlus2, FolderOpen, Menu, Plus, Printer, Redo2, RotateCcw, Save, Undo2, Upload } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Modal } from "@/components/ui/modal";
 // Import engine (DXF/PDF/OCR) and the projects panel are heavy; load them on
 // first use so the phone's first paint only pays for the elevation studio.
 const ImportFloorPlan = lazy(() =>
@@ -36,6 +37,7 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
   const unsaved = useRackStore((s) => s.isWorkingDirty());
   const active = useActiveGroup();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
   const [designsOpen, setDesignsOpen] = useState(false);
   const [saveAs, setSaveAs] = useState(false);
@@ -45,6 +47,7 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
   const [projectsMounted, setProjectsMounted] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
   const exportRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -86,6 +89,26 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
     document.addEventListener("mousedown", onDoc);
     return () => document.removeEventListener("mousedown", onDoc);
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!moreRef.current?.contains(e.target as Node)) setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [moreOpen]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setMoreOpen(false);
+      setExportOpen(false);
+      setMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   function exportProject() {
     const payload = {
@@ -329,7 +352,7 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
           type="button"
           variant="secondary"
           size="lg"
-          className="shrink-0 px-2.5"
+          className="hidden shrink-0 px-2.5 xl:inline-flex"
           onClick={() => {
             setSaveAs(true);
             setDesignsOpen(true);
@@ -338,7 +361,7 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
           title="Save as a new design"
         >
           <FilePlus2 className="size-4" />
-          <span className="hidden lg:inline">Save as</span>
+          <span>Save as</span>
         </Button>
         <Button
           variant="secondary"
@@ -370,13 +393,13 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
           type="button"
           variant="secondary"
           size="lg"
-          className="shrink-0 px-2.5"
+          className="hidden shrink-0 px-2.5 xl:inline-flex"
           aria-label="Import floor plan"
           title="Import floor plan"
           onClick={() => importInputRef.current?.click()}
         >
           <Upload className="size-4" />
-          <span className="hidden lg:inline">Import</span>
+          <span>Import</span>
         </Button>
         {importMounted ? (
           <Suspense fallback={null}>
@@ -386,7 +409,7 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
             />
           </Suspense>
         ) : null}
-        <div className="relative flex" ref={exportRef}>
+        <div className="relative hidden shrink-0 xl:flex" ref={exportRef}>
           <Button
             type="button"
             variant="secondary"
@@ -397,7 +420,7 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
             title="Download floor plan PDF"
           >
             <Download className="size-4" />
-            <span className="hidden md:inline">PDF</span>
+            <span>PDF</span>
           </Button>
           <Button
             type="button"
@@ -430,10 +453,94 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
             </div>
           ) : null}
         </div>
-        <Button variant="secondary" size="lg" className="shrink-0 px-2.5" onClick={() => window.print()} aria-label="Print">
+        <Button
+          variant="secondary"
+          size="lg"
+          className="hidden shrink-0 px-2.5 xl:inline-flex"
+          onClick={() => window.print()}
+          aria-label="Print"
+        >
           <Printer className="size-3.5" />
-          <span className="hidden sm:inline">Print</span>
+          <span>Print</span>
         </Button>
+        <div className="relative flex shrink-0 xl:hidden" ref={moreRef}>
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            className="px-2.5"
+            aria-label="More actions"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((open) => !open)}
+          >
+            <Ellipsis className="size-4" />
+          </Button>
+          {moreOpen ? (
+            <div
+              role="menu"
+              aria-label="More actions"
+              className="animate-fade-in fixed top-[4.25rem] right-3 z-40 w-60 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-surface p-1 shadow-2xl"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-surface-elevated"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setSaveAs(true);
+                  setDesignsOpen(true);
+                }}
+              >
+                <FilePlus2 className="size-4 text-muted" /> Save as…
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-surface-elevated"
+                onClick={() => {
+                  setMoreOpen(false);
+                  importInputRef.current?.click();
+                }}
+              >
+                <Upload className="size-4 text-muted" /> Import floor plan
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-surface-elevated"
+                onClick={() => {
+                  setMoreOpen(false);
+                  void downloadFloorPlan();
+                }}
+              >
+                <Download className="size-4 text-muted" /> Floor plan (PDF)
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-surface-elevated"
+                onClick={() => {
+                  setMoreOpen(false);
+                  exportProject();
+                }}
+              >
+                <Download className="size-4 text-muted" /> Layout file (re-import)
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm hover:bg-surface-elevated"
+                onClick={() => {
+                  setMoreOpen(false);
+                  window.print();
+                }}
+              >
+                <Printer className="size-4 text-muted" /> Print
+              </button>
+            </div>
+          ) : null}
+        </div>
       </div>
       {projectsMounted || designsOpen ? (
         <Suspense fallback={null}>
@@ -448,45 +555,38 @@ export function Header({ onOpenSpecs }: { onOpenSpecs: () => void }) {
           />
         </Suspense>
       ) : null}
-      {confirmNew ? (
-        <div
-          className="animate-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="new-layout-title"
-        >
-          <div className="w-full max-w-sm rounded-xl border border-border bg-surface p-4 shadow-2xl">
-            <h2 id="new-layout-title" className="text-base font-semibold">
-              Start a new layout?
-            </h2>
-            <p className="mt-1 text-sm text-muted">
-              This clears the floor plan you are working on, including the uploaded drawing. Saved
-              projects stay in the project log.
-            </p>
-            <div className="mt-4 flex flex-col gap-2 sm:flex-row-reverse">
-              <Button
-                type="button"
-                className="h-11"
-                onClick={() => {
-                  setConfirmNew(false);
-                  startNewLayout();
-                  toast.success("New layout started");
-                }}
-              >
-                Start new layout
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                className="h-11"
-                onClick={() => setConfirmNew(false)}
-              >
-                Keep this layout
-              </Button>
-            </div>
-          </div>
+      <Modal
+        open={confirmNew}
+        onOpenChange={setConfirmNew}
+        title="Start a new layout?"
+        description="This clears the floor plan you are working on, including the uploaded drawing. Saved projects stay in the project log."
+      >
+        <p className="text-sm text-muted">
+          This clears the floor plan you are working on, including the uploaded drawing. Saved
+          projects stay in the project log.
+        </p>
+        <div className="mt-4 flex flex-col gap-2 sm:flex-row-reverse">
+          <Button
+            type="button"
+            className="h-11"
+            onClick={() => {
+              setConfirmNew(false);
+              startNewLayout();
+              toast.success("New layout started");
+            }}
+          >
+            Start new layout
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            className="h-11"
+            onClick={() => setConfirmNew(false)}
+          >
+            Keep this layout
+          </Button>
         </div>
-      ) : null}
+      </Modal>
     </header>
   );
 }

@@ -153,12 +153,14 @@ export function ChoiceStepper({
 export function FieldLabel({
   children,
   className,
+  htmlFor,
 }: {
   children: ReactNode;
   className?: string;
+  htmlFor?: string;
 }) {
   return (
-    <label className={cn("mb-1 block text-xs font-medium text-muted", className)}>
+    <label htmlFor={htmlFor} className={cn("mb-1 block text-xs font-medium text-muted", className)}>
       {children}
     </label>
   );

@@ -45,7 +45,7 @@ export const DEMO_GROUPS: ConfigGroup[] = [
       { height: 48, faceHeight: '4"', pinType: "4P", description: "Level 1" },
       { height: 96, faceHeight: '4"', pinType: "4P", description: "Level 2" },
     ],
-    partNumbers: { ...DEFAULT_PART_NUMBERS, upright: "UP-96-42", beam: "BM-96-40" },
+    partNumbers: { ...DEFAULT_PART_NUMBERS },
     unitPrices: { ...DEFAULT_UNIT_PRICES },
   },
 ];

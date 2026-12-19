@@ -1,7 +1,18 @@
-import { refreshPartNumbers } from "./part-numbers.ts";
+import { inferPartNumberSources, refreshPartNumbers } from "./part-numbers.ts";
 import { resolveBay, rowLengthIn, sanitizeBayOverrides } from "./bay-config.ts";
-import { alignUnitPrices } from "./steel.ts";
-import type { ConfigGroup, PalletCapacity, RowLayout, RowMultiplicity } from "./types.ts";
+import {
+  alignUnitPrices,
+  isLegacyAutoAnchor,
+  LEGACY_DEFAULT_UNIT_PRICES,
+  SIZED_PART_KEYS,
+} from "./steel.ts";
+import type {
+  ConfigGroup,
+  PalletCapacity,
+  PriceSourceMode,
+  RowLayout,
+  RowMultiplicity,
+} from "./types.ts";
 import { DEFAULT_PART_NUMBERS, DEFAULT_UNIT_PRICES, GROUP_COLORS } from "./types.ts";
 
 export function palletsPerBay(beamLength: number): number {
@@ -115,21 +126,54 @@ export function hydrateGroup(raw: ConfigGroup, index: number): ConfigGroup {
   };
 }
 
-function pricedGroup(raw: ConfigGroup): Pick<ConfigGroup, "partNumbers" | "unitPrices" | "priceAnchors"> {
-  const partNumbers = refreshPartNumbers({
+function pricedGroup(
+  raw: ConfigGroup,
+): Pick<ConfigGroup, "partNumbers" | "unitPrices" | "priceAnchors" | "partNumberSource" | "priceSource"> {
+  const mergedPartNumbers = {
+    ...DEFAULT_PART_NUMBERS,
+    ...raw.partNumbers,
+  };
+  const partNumberSource = raw.partNumberSource ?? inferPartNumberSources(raw.partNumbers);
+
+  // Designs saved before the CBOS catalog have no priceSource. Keep prices the
+  // user edited (manual anchors / non-default fixed prices); migrate default
+  // prices to the catalog retail.
+  let priceSource = raw.priceSource;
+  if (!priceSource) {
+    priceSource = {};
+    const rawPrices = raw.unitPrices ?? ({} as ConfigGroup["unitPrices"]);
+    for (const key of SIZED_PART_KEYS) {
+      if (typeof rawPrices[key] !== "number") continue;
+      const legacyAnchor = isLegacyAutoAnchor(raw, key);
+      priceSource[key] = legacyAnchor ? "catalog" : "manual";
+    }
+    for (const key of ["anchor", "safetyPin", "columnProtector", "endProtector"] as const) {
+      const stored = rawPrices[key];
+      if (typeof stored !== "number") continue;
+      const untouched =
+        Math.abs(stored - LEGACY_DEFAULT_UNIT_PRICES[key]) < 0.005 ||
+        Math.abs(stored - DEFAULT_UNIT_PRICES[key]) < 0.005;
+      priceSource[key] = untouched ? ("catalog" as PriceSourceMode) : ("manual" as PriceSourceMode);
+    }
+  }
+
+  const withSources: ConfigGroup = {
     ...raw,
-    partNumbers: {
-      ...DEFAULT_PART_NUMBERS,
-      ...raw.partNumbers,
-    },
-  });
-  const priced = alignUnitPrices({
-    ...raw,
-    partNumbers,
+    partNumbers: mergedPartNumbers,
+    partNumberSource,
+    priceSource,
     unitPrices: {
       ...DEFAULT_UNIT_PRICES,
       ...raw.unitPrices,
     },
-  });
-  return { partNumbers, unitPrices: priced.unitPrices, priceAnchors: priced.priceAnchors };
+  };
+  const partNumbers = refreshPartNumbers(withSources);
+  const priced = alignUnitPrices({ ...withSources, partNumbers });
+  return {
+    partNumbers,
+    unitPrices: priced.unitPrices,
+    priceAnchors: priced.priceAnchors,
+    partNumberSource,
+    priceSource,
+  };
 }

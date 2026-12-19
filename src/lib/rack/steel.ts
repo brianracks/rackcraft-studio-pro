@@ -1,10 +1,16 @@
-import type { ConfigGroup, PartKey, PriceAnchor, PriceCatalog } from "./types";
+import {
+  catalogEntry,
+  catalogRetail,
+  findBeamSku,
+  guardRailRailSku,
+} from "./catalog.ts";
+import type { ConfigGroup, PartKey, PriceAnchor, PriceCatalog } from "./types.ts";
 
 /**
- * Tunable steel estimates for teardrop uprights and step beams.
- * Prices scale from `anchors` at `reference`, which is the A1 starter
- * (96" x 42" frame, 96" profile-40 beam, 42" x 46" deck, 12" spacer).
- * Those anchor dollars match DEFAULT_UNIT_PRICES, so A1 totals stay put.
+ * Steel weight estimates for teardrop uprights and step beams. The `anchors`
+ * and `reference` below are the legacy fallback for sizes the CBOS catalog
+ * does not carry yet; when a row has a CBOS SKU, its catalog retail price wins
+ * (see `alignUnitPrices`).
  *
  * Profile codes are face height in tenths of an inch: 40 = 4.0", 55 = 5.5".
  * One BOM beam is one step beam. The line quantity already counts the
@@ -39,6 +45,32 @@ export const STEEL_WEIGHTS = {
   },
 } as const;
 
+/** Unit prices shipped before the CBOS catalog; used to spot hand-edited old prices. */
+export const LEGACY_DEFAULT_UNIT_PRICES: PriceCatalog = {
+  upright: 185,
+  beam: 48.5,
+  wireDeck: 22,
+  rowSpacer: 8.5,
+  anchor: 3.25,
+  safetyPin: 0.75,
+  columnProtector: 28,
+  endProtector: 185,
+};
+
+/** True when an old design's price anchor is still the untouched legacy default. */
+export function isLegacyAutoAnchor(
+  group: Pick<ConfigGroup, "priceAnchors">,
+  key: (typeof SIZED_PART_KEYS)[number],
+): boolean {
+  const anchor = group.priceAnchors?.[key];
+  if (!anchor) return true;
+  const legacy = STEEL_WEIGHTS.anchors[key];
+  return (
+    Math.abs(anchor.price - legacy) < CATALOG_MATCH_CENTS &&
+    Math.abs(anchor.weightLb - referenceWeightLb(key)) < 0.01
+  );
+}
+
 export const SIZED_PART_KEYS = ["upright", "beam", "wireDeck", "rowSpacer"] as const;
 export type SizedPartKey = (typeof SIZED_PART_KEYS)[number];
 
@@ -52,8 +84,10 @@ export function roundCents(amount: number): number {
   return Math.round(amount * 100) / 100;
 }
 
-/** One guard-rail piece. $62 stays the price of the 10 ft rail. */
+/** One guard-rail piece. Uses the CBOS retail price for GR-{length} when known. */
 export function guardRailUnitPrice(lengthFt: number): number {
+  const retail = catalogRetail(guardRailRailSku(lengthFt));
+  if (retail != null) return roundCents(retail);
   return roundCents(
     (STEEL_WEIGHTS.anchors.rail * lengthFt) / STEEL_WEIGHTS.reference.railLengthFt,
   );
@@ -92,7 +126,10 @@ export function uprightWeightLb(heightIn: number, depthIn: number): number {
   return columns + STEEL_WEIGHTS.braceLbPerFt * braceFt;
 }
 
+/** Face height in inches from a CBOS beam SKU (NB096-40-… → 4) or a legacy BM number. */
 export function beamFaceInches(partNo: string | undefined): number | null {
+  const entry = catalogEntry(partNo);
+  if (entry?.section === "beam" && entry.faceIn != null) return entry.faceIn;
   const match = /^BM-\d+-(\d+)$/.exec((partNo ?? "").trim());
   if (!match) return null;
   const code = Number(match[1]);
@@ -108,7 +145,10 @@ export function beamWeightLb(lengthIn: number, faceInches: number): number {
   return lbPerFt * (length / 12);
 }
 
+/** Deck width in inches from a CBOS wire-deck SKU or a legacy WD number. */
 export function deckWidthInches(partNo: string | undefined): number | null {
+  const entry = catalogEntry(partNo);
+  if (entry?.widthIn != null) return entry.widthIn;
   const text = (partNo ?? "").trim();
   const separated = /^WD-(\d+)-(\d+)-[A-Za-z0-9]+$/.exec(text);
   const catalog = separated ? null : /^WD-(\d{2})(\d{2,3})-[A-Za-z0-9]+$/.exec(text);
@@ -190,6 +230,11 @@ function implicitAnchor(group: ConfigGroup, key: SizedPartKey, specs: SteelSpecs
   return { price: stored, weightLb: componentWeightLb(group, key, specs) };
 }
 
+/**
+ * Align unit prices with the group. A `catalog` price (the default) follows the
+ * CBOS retail price for the row's SKU; a `manual` price scales from its steel
+ * anchor as before. Sizes with no CBOS SKU fall back to legacy anchor scaling.
+ */
 export function alignUnitPrices(
   group: ConfigGroup,
   prev?: ConfigGroup,
@@ -201,6 +246,17 @@ export function alignUnitPrices(
 
   for (const key of SIZED_PART_KEYS) {
     const nextWeight = componentWeightLb(group, key, nextSpecs);
+    if (group.priceSource?.[key] !== "manual") {
+      const entry = catalogEntry(group.partNumbers?.[key]);
+      if (entry && entry.retail != null) {
+        unitPrices[key] = roundCents(entry.retail);
+        anchors[key] = {
+          price: unitPrices[key],
+          weightLb: nextWeight > 0 ? nextWeight : referenceWeightLb(key),
+        };
+        continue;
+      }
+    }
     let anchor = anchors[key];
     if (!anchor || !(anchor.weightLb > 0)) {
       anchor = implicitAnchor(prev ?? group, key, prevSpecs);
@@ -216,7 +272,13 @@ export function alignUnitPrices(
 }
 
 export function quoteUnitPrice(group: ConfigGroup, key: PartKey): number {
-  if (!isSizedPart(key)) return group.unitPrices?.[key] ?? 0;
+  if (!isSizedPart(key)) {
+    const entry = catalogEntry(group.partNumbers?.[key]);
+    if (group.priceSource?.[key] !== "manual" && entry && entry.retail != null) {
+      return roundCents(entry.retail);
+    }
+    return group.unitPrices?.[key] ?? 0;
+  }
   return alignUnitPrices(group).unitPrices[key];
 }
 
@@ -237,16 +299,37 @@ export function setPriceAnchor(
   };
 }
 
+function pinsFromType(pinType: string | undefined): number | null {
+  const match = /^(\d+)\s*P$/i.exec((pinType ?? "").trim());
+  return match ? Number(match[1]) : null;
+}
+
+function beamPinsForFace(group: ConfigGroup, faceInches: number): number {
+  const level = group.beamLevels?.find(
+    (lvl) => Math.abs((Number.parseFloat(lvl.faceHeight) || 0) - faceInches) < 0.01,
+  );
+  const pins = pinsFromType(level?.pinType);
+  if (pins != null) return pins;
+  const entry = catalogEntry(group.partNumbers?.beam);
+  if (entry?.section === "beam" && entry.pins != null) return entry.pins;
+  return 4;
+}
+
 /**
  * Unit price for one step beam of a specific length x face height.
- * Scales from the group's beam price anchor by steel weight, so the
- * group-default spec keeps its existing price.
+ * Uses the CBOS retail price when the catalog carries that beam; otherwise
+ * scales from the group's beam price anchor by steel weight.
  */
 export function beamQuoteUnitPrice(
   group: ConfigGroup,
   lengthIn: number,
   faceInches: number,
 ): number {
+  if (group.priceSource?.beam !== "manual") {
+    const sku = findBeamSku(lengthIn, faceInches, beamPinsForFace(group, faceInches));
+    const retail = sku ? catalogRetail(sku) : null;
+    if (retail != null) return roundCents(retail);
+  }
   const specs = specsOf(group);
   const anchor = group.priceAnchors?.beam;
   const base =

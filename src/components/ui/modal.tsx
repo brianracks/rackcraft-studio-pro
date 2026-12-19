@@ -35,7 +35,10 @@ export function Modal({
               <Dialog.Title className="text-sm font-semibold">{title}</Dialog.Title>
               <Dialog.Description className="sr-only">{description}</Dialog.Description>
             </div>
-            <Dialog.Close className="inline-flex size-11 items-center justify-center rounded-md text-muted hover:bg-surface-elevated hover:text-foreground sm:size-9">
+            <Dialog.Close
+              aria-label="Close"
+              className="inline-flex size-11 items-center justify-center rounded-md text-muted hover:bg-surface-elevated hover:text-foreground sm:size-9"
+            >
               <X className="size-4" />
             </Dialog.Close>
           </div>

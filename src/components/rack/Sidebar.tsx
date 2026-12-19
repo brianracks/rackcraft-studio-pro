@@ -154,6 +154,7 @@ export function Sidebar() {
             </div>
           </div>
           <NativeSelect
+            aria-label="Active group"
             value={activeId}
             onChange={(e) => setActiveGroupId(e.target.value)}
           >
@@ -221,15 +222,19 @@ export function Sidebar() {
         <section className="space-y-2 rounded-xl border border-border bg-surface-elevated p-3">
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <FieldLabel>Group name</FieldLabel>
+              <FieldLabel htmlFor="group-name">Group name</FieldLabel>
               <Input
+                id="group-name"
+                aria-label="Group name"
                 value={group.name}
                 onChange={(e) => patch({ name: e.target.value })}
               />
             </div>
             <div>
-              <FieldLabel>Manufacturer</FieldLabel>
+              <FieldLabel htmlFor="group-manufacturer">Manufacturer</FieldLabel>
               <NativeSelect
+                id="group-manufacturer"
+                aria-label="Manufacturer"
                 value={group.manufacturer}
                 onChange={(e) =>
                   patch({ manufacturer: e.target.value as typeof group.manufacturer })
@@ -243,6 +248,11 @@ export function Sidebar() {
               </NativeSelect>
             </div>
           </div>
+          <p className="text-[11px] leading-relaxed text-muted">
+            Manufacturer is recorded on the quote for reference. Part numbers and prices come from
+            the shared CBOS catalog (UMH-style teardrop SKUs) — confirm compatibility before
+            ordering another make.
+          </p>
           {groups.length > 1 ? (
             <Button
               variant="ghost"
@@ -283,8 +293,10 @@ export function Sidebar() {
               />
             </div>
             <div className="col-span-2">
-              <FieldLabel>Row type</FieldLabel>
+              <FieldLabel htmlFor="row-type">Row type</FieldLabel>
               <NativeSelect
+                id="row-type"
+                aria-label="Row type"
                 value={multiplicity}
                 onChange={(e) =>
                   patch({
@@ -301,8 +313,10 @@ export function Sidebar() {
             </div>
           </div>
           <div>
-            <FieldLabel>Row spacer / flue</FieldLabel>
+            <FieldLabel htmlFor="row-spacer">Row spacer / flue</FieldLabel>
             <NativeSelect
+              id="row-spacer"
+              aria-label="Row spacer / flue gap"
               value={group.rowSpacerLength}
               onChange={(e) =>
                 patch({ rowSpacerLength: Number.parseFloat(e.target.value) })
@@ -352,8 +366,10 @@ export function Sidebar() {
               />
             </div>
             <div>
-              <FieldLabel>Base plate</FieldLabel>
+              <FieldLabel htmlFor="base-plate">Base plate</FieldLabel>
               <Input
+                id="base-plate"
+                aria-label="Base plate"
                 value={group.basePlate}
                 onChange={(e) => patch({ basePlate: e.target.value })}
               />
@@ -452,8 +468,10 @@ export function Sidebar() {
                   />
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <FieldLabel>Face</FieldLabel>
+                      <FieldLabel htmlFor={`level-${idx + 1}-face`}>Face</FieldLabel>
                       <NativeSelect
+                        id={`level-${idx + 1}-face`}
+                        aria-label={`Level ${idx + 1} beam face`}
                         value={lvl.faceHeight}
                         onChange={(e) => updateBeamLevel(idx, "faceHeight", e.target.value)}
                         className="h-11 text-xs"
@@ -466,8 +484,10 @@ export function Sidebar() {
                       </NativeSelect>
                     </div>
                     <div>
-                      <FieldLabel>Pins</FieldLabel>
+                      <FieldLabel htmlFor={`level-${idx + 1}-pins`}>Pins</FieldLabel>
                       <NativeSelect
+                        id={`level-${idx + 1}-pins`}
+                        aria-label={`Level ${idx + 1} pin type`}
                         value={lvl.pinType}
                         onChange={(e) => updateBeamLevel(idx, "pinType", e.target.value)}
                         className="h-11 text-xs"
@@ -503,8 +523,10 @@ export function Sidebar() {
               />
             </div>
             <div>
-              <FieldLabel>Decking</FieldLabel>
+              <FieldLabel htmlFor="decking-type">Decking</FieldLabel>
               <NativeSelect
+                id="decking-type"
+                aria-label="Decking type"
                 value={group.deckingType}
                 onChange={(e) =>
                   patch({ deckingType: e.target.value as typeof group.deckingType })
