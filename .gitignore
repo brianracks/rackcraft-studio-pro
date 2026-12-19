@@ -9,3 +9,5 @@ src/lib/rack/import/fixtures/warehouse.pdf
 test-results/
 playwright-report/
 blob-report/
+.vercel
+.env*
