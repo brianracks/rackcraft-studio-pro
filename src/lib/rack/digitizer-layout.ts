@@ -1,4 +1,5 @@
 import { computeBom } from "./bom.ts";
+import type { DigitizedPlanLayout } from "./digitizer-plan.ts";
 import { colorForIndex, nextGroupId } from "./geometry.ts";
 import type { PlanRowsDetection, PlanRowEntry } from "./import/plan-rows.ts";
 import type {
@@ -131,11 +132,27 @@ function manufacturerOf(name: string | undefined, template: ConfigGroup): Manufa
 export function buildDigitizedGroups(
   types: DigitizerTypeReview[],
   template: ConfigGroup,
-  options: { existingGroups: ConfigGroup[]; aisleFt: number; startYFt: number },
+  options: {
+    existingGroups: ConfigGroup[];
+    aisleFt: number;
+    startYFt: number;
+    /** Drawing positions/orientations from the uploaded sheet, when detected. */
+    plan?: DigitizedPlanLayout | null;
+  },
 ): ConfigGroup[] {
   const groups: ConfigGroup[] = [];
   const taken = [...options.existingGroups];
   let cursorY = options.startYFt;
+  const placementPools = new Map<
+    string,
+    Array<{ xFt: number; yFt: number; rotation: number }>
+  >();
+  for (const placement of options.plan?.placements ?? []) {
+    const key = `${normalizeLabel(placement.label)}|${placement.double}|${placement.bays}`;
+    const pool = placementPools.get(key) ?? [];
+    pool.push({ xFt: placement.xFt, yFt: placement.yFt, rotation: placement.rotation });
+    placementPools.set(key, pool);
+  }
   types.forEach((type, typeIndex) => {
     const label = type.label.trim() || `Type ${typeIndex + 1}`;
     const frameHeight = clampInt(type.frameHeightIn ?? template.uprightHeight, 48, 360, template.uprightHeight);
@@ -166,12 +183,20 @@ export function buildDigitizedGroups(
       const depthFt =
         (row.double ? 2 : 1) * (frameDepth / 12) +
         (row.double ? (template.rowSpacerLength || 12) / 12 : 0);
-      const rowLayouts = Array.from({ length: count }, (_, r) => ({
-        id: `R${r + 1}`,
-        xFt: 15,
-        yFt: cursorY + r * (depthFt + options.aisleFt),
-        rotation: 0,
-      }));
+      const rowLayouts = Array.from({ length: count }, (_, r) => {
+        const key = `${normalizeLabel(label)}|${row.double}|${bays}`;
+        const pool = placementPools.get(key);
+        const placed = pool && pool.length > 0 ? pool.shift() : null;
+        if (placed) {
+          return { id: `R${r + 1}`, ...placed };
+        }
+        return {
+          id: `R${r + 1}`,
+          xFt: 15,
+          yFt: cursorY + r * (depthFt + options.aisleFt),
+          rotation: 0,
+        };
+      });
       cursorY += count * (depthFt + options.aisleFt);
       const group: ConfigGroup = {
         ...structuredClone(template),

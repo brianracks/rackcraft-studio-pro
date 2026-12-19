@@ -13,7 +13,10 @@ import {
   type DigitizedTypeSpec,
   type DigitizerTypeReview,
 } from "@/lib/rack/digitizer-layout";
+import { detectPlanFootprint } from "@/lib/rack/import/plan-footprint";
 import { detectPlanRows, type PlanRowsDetection, type RasterPixels } from "@/lib/rack/import/plan-rows";
+import { buildDigitizedPlanLayout, type DigitizedPlanLayout } from "@/lib/rack/digitizer-plan";
+import { formatPlanLength } from "@/lib/rack/plan-draw";
 import { recognizePlanText } from "@/lib/rack/import/ocr";
 import type { ExtractedMeasurement } from "@/lib/rack/import/measure";
 import type { SrcText } from "@/lib/rack/import/types";
@@ -238,6 +241,7 @@ export function DigitizerView() {
   const [measurements, setMeasurements] = useState<ExtractedMeasurement[]>([]);
   const [source, setSource] = useState<string | null>(null);
   const [detection, setDetection] = useState<PlanRowsDetection | null>(null);
+  const [planLayout, setPlanLayout] = useState<DigitizedPlanLayout | null>(null);
   const [review, setReview] = useState<DigitizerTypeReview[] | null>(null);
   const [typeSpecs, setTypeSpecs] = useState<DigitizedTypeSpec[]>([]);
   const [scope, setScope] = useState<"add" | "replace">("add");
@@ -259,8 +263,9 @@ export function DigitizerView() {
       existingGroups: scope === "add" ? groups : [],
       aisleFt: facility.aisleWidthFt,
       startYFt,
+      plan: planLayout,
     });
-  }, [review, template, scope, groups, facility.aisleWidthFt]);
+  }, [review, template, scope, groups, facility.aisleWidthFt, planLayout]);
 
   const quantities = useMemo(
     () => (previewGroups.length > 0 ? digitizedQuantities(previewGroups) : null),
@@ -290,6 +295,7 @@ export function DigitizerView() {
     setMeasurements([]);
     setSource(null);
     setDetection(null);
+    setPlanLayout(null);
     setReview(null);
     setTypeSpecs([]);
     setConfirmReplace(false);
@@ -314,7 +320,24 @@ export function DigitizerView() {
       const ocrTexts = recognized.texts;
       const mergedTexts: SrcText[] = [
         ...pdfTexts,
-        ...ocrTexts.map((text) => ({ ...text, x: text.x / rasterScale, y: text.y / rasterScale })),
+        ...ocrTexts
+          .filter((text) => {
+            // A PDF text layer already carries clean dimension labels;
+            // drop OCR's misread copies ("4-0\"" for 42") so they cannot
+            // look like a second elevation. Scale notes (1/8") and
+            // labels/manufacturer words are kept.
+            if (pdfTexts.length === 0) return true;
+            const value = text.text.trim();
+            const hasDigit = /\d/.test(value);
+            if (!hasDigit) return true;
+            // Keep the scale fraction ("1/8\"1'") and words that carry
+            // spec meaning (manufacturer, TYPE A); drop stray numeric
+            // OCR such as "12FT." or "4-0\"" that would pose as a
+            // dimension.
+            if (value.includes("/") || /scale/i.test(value)) return true;
+            return /hannibal|umh|nucor|mecalux|unarco|ridg|interlake|type/i.test(value);
+          })
+          .map((text) => ({ ...text, x: text.x / rasterScale, y: text.y / rasterScale })),
       ];
       if (mergedTexts.length === 0) {
         const message =
@@ -368,7 +391,43 @@ export function DigitizerView() {
         const finalDetection = redetected ?? detected;
         if (finalDetection) {
           setDetection(finalDetection);
-          setReview(reviewFromDetection(finalDetection, result.typeSpecs, result.specs));
+          const nextReview = reviewFromDetection(finalDetection, result.typeSpecs, result.specs);
+          setReview(nextReview);
+          try {
+            const count = finalDetection.placements.length;
+            const anchor =
+              count > 0
+                ? {
+                    x:
+                      finalDetection.placements.reduce((sum, p) => sum + p.x + p.width / 2, 0) /
+                      count,
+                    y:
+                      finalDetection.placements.reduce((sum, p) => sum + p.y + p.height / 2, 0) /
+                      count,
+                  }
+                : null;
+            const footprint = detectPlanFootprint(pixels, anchor);
+            if (footprint) {
+              const layout = buildDigitizedPlanLayout({
+                detection: finalDetection,
+                footprint,
+                texts: mergedTexts.map((text) => ({
+                  ...text,
+                  x: text.x * rasterScale,
+                  y: text.y * rasterScale,
+                })),
+                rasterScale,
+                beamLengthIn: nextReview[0]?.beamLengthIn ?? result.specs.beamLength ?? 96,
+                dimensionFeet: result.measurements.map((measurement) => measurement.feet),
+              });
+              setPlanLayout(layout);
+              // A layout drawing replaces the starter board so its
+              // building and rack positions show up in the floor plan.
+              setScope("replace");
+            }
+          } catch {
+            setPlanLayout(null);
+          }
         }
       }
       toast.success(detected ? "Rows, bays, and specs digitized" : "Specs digitized");
@@ -395,7 +454,7 @@ export function DigitizerView() {
       setConfirmReplace(true);
       return;
     }
-    applyLayout(previewGroups, scope);
+    applyLayout(previewGroups, scope, planLayout?.facility);
     setAppliedKey(reviewKey);
     setConfirmReplace(false);
     setTab("bom");
@@ -548,6 +607,13 @@ export function DigitizerView() {
                 Enter rows and bays by type. Quantities preview below before applying.
               </p>
             )}
+            {planLayout ? (
+              <p className="text-xs font-semibold text-accent">
+                Building from drawing: {formatPlanLength(planLayout.facility.widthFt)} ×{" "}
+                {formatPlanLength(planLayout.facility.lengthFt)} · racks placed at the drawing&apos;s
+                positions and orientation.
+              </p>
+            ) : null}
             {detection?.notes.map((note) => (
               <p key={note} className="text-xs text-muted">
                 {note}

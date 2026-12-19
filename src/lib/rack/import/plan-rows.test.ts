@@ -116,6 +116,26 @@ describe("detectPlanRows", () => {
     assert.deepEqual(b.rows, [{ double: true, bays: 4, count: 2 }]);
   });
 
+  it("returns row placements with pixel boxes, pitch, and face width", () => {
+    const { sheet } = syntheticSheet();
+    const result = detectPlanRows(sheet.pixels());
+    assert.ok(result);
+    assert.equal(result.placements.length, 4);
+    assert.equal(result.pitchPx, PITCH);
+    assert.equal(result.faceWidthPx, CELL_W);
+    const aDouble = result.placements.find((p) => p.label === "Type A" && p.double);
+    assert.ok(aDouble);
+    assert.equal(aDouble.bays, 2);
+    assert.ok(Math.abs(aDouble.x - 300) < 4);
+    assert.ok(Math.abs(aDouble.y - TOP) < 4);
+    assert.ok(aDouble.width > CELL_W * 1.5);
+    assert.ok(Math.abs(aDouble.height - 2 * PITCH) < 6);
+    const bRows = result.placements.filter((p) => p.label === "Type B");
+    assert.equal(bRows.length, 2);
+    assert.ok(Math.abs(bRows[0].x - 600) < 4);
+    assert.ok(Math.abs(bRows[1].x - 900) < 4);
+  });
+
   it("trims hand-drawn extensions past the last lettered cell", () => {
     const { sheet } = syntheticSheet();
     // Annotation strokes extending the Type A double row by two cells:

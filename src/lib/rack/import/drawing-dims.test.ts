@@ -62,4 +62,34 @@ describe("analyzeDrawingDimensions", () => {
     const analysis = analyzeDrawingDimensions(sheetTexts());
     assert.equal(analysis.measurements.length, 21);
   });
+
+  it("splits two elevation chains stacked on the same dimension line", () => {
+    const t = (text: string, x: number, y: number): SrcText => ({ text, x, y, layer: "PDF text" });
+    const analysis = analyzeDrawingDimensions([
+      t("16'-0\"", 1469, 860),
+      t("8'-0\"", 1537, 683),
+      t("42 \"", 1364, 683),
+      t("60 \"", 1652, 952),
+      t("60 \"", 1652, 862),
+      t("60 \"", 1652, 772),
+      t("16'-0\"", 1469, 1292),
+      t("8'-0\"", 1537, 1114),
+      t("42 \"", 1364, 1114),
+      t("48 \"", 1652, 1176),
+      t("54 \"", 1652, 1253),
+      t("90 \"", 1652, 1361),
+    ]);
+    assert.equal(analysis.elevations.length, 2);
+    const [a, b] = analysis.elevations;
+    assert.deepEqual(a.levelSpacingsIn, [60, 60, 60]);
+    assert.deepEqual(a.beamElevationsIn, [60, 120, 180]);
+    assert.equal(a.frameHeightIn, 192);
+    assert.equal(a.frameDepthIn, 42);
+    assert.equal(a.beamLengthIn, 96);
+    assert.deepEqual(b.levelSpacingsIn, [48, 54, 90]);
+    assert.deepEqual(b.beamElevationsIn, [90, 144]);
+    assert.equal(b.frameHeightIn, 192);
+    assert.equal(b.frameDepthIn, 42);
+    assert.equal(b.beamLengthIn, 96);
+  });
 });
