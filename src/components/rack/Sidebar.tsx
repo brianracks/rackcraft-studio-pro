@@ -199,7 +199,7 @@ export function Sidebar({ onCollapse }: { onCollapse?: () => void } = {}) {
             ))}
           </div>
           <p className="mt-2 text-[11px] leading-snug text-muted">
-            Picking a group selects its rows on the floor plan.
+            Picking a group selects its rows on the floor plan and in 3D.
           </p>
         </section>
 
