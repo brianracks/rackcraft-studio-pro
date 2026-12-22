@@ -367,9 +367,11 @@ export const useRackStore = create<RackStore>()(
           visibleInFloorPlan: true,
           rowLayouts: [],
         };
+        const groupsNext = layout([...groups, newbie], facility.aisleWidthFt);
         setDesign({
-          groups: layout([...groups, newbie], facility.aisleWidthFt),
+          groups: groupsNext,
           activeGroupId: id,
+          selectedItems: groupRackSelection(groupsNext, id),
         });
       },
 
@@ -388,9 +390,11 @@ export const useRackStore = create<RackStore>()(
           xFt: row.xFt + 10,
           yFt: row.yFt + 12,
         }));
+        const groupsNext = layout([...groups, clone], facility.aisleWidthFt);
         setDesign({
-          groups: layout([...groups, clone], facility.aisleWidthFt),
+          groups: groupsNext,
           activeGroupId: id,
+          selectedItems: groupRackSelection(groupsNext, id),
         });
       },
 
@@ -398,10 +402,12 @@ export const useRackStore = create<RackStore>()(
         const { groups, activeGroupId, facility } = get();
         if (groups.length <= 1) return;
         const next = groups.filter((g) => g.id !== id);
+        const groupsNext = layout(next, facility.aisleWidthFt);
+        const active = activeGroupId === id ? next[0].id : activeGroupId;
         setDesign({
-          groups: layout(next, facility.aisleWidthFt),
-          activeGroupId: activeGroupId === id ? next[0].id : activeGroupId,
-          selectedItems: [],
+          groups: groupsNext,
+          activeGroupId: active,
+          selectedItems: groupRackSelection(groupsNext, active),
         });
       },
 
@@ -1215,11 +1221,12 @@ export const useRackStore = create<RackStore>()(
               aisleWidthFt: facilityOverride.aisleWidthFt ?? facility.aisleWidthFt,
             })
           : facility;
+        const groupsNext = layout(next, nextFacility.aisleWidthFt);
         setDesign({
-          groups: layout(next, nextFacility.aisleWidthFt),
+          groups: groupsNext,
           facility: nextFacility,
           activeGroupId: digitized[0].id,
-          selectedItems: [],
+          selectedItems: groupRackSelection(groupsNext, digitized[0].id),
           elevationRowIndex: 0,
           selectedBayIndex: 0,
         });
@@ -1246,7 +1253,7 @@ export const useRackStore = create<RackStore>()(
           buildingFeatures: sanitizeBuildingFeatures(data.buildingFeatures),
           manualBomLines: sanitizeManualBomLines(data.manualBomLines),
           activeGroupId: groups[0].id,
-          selectedItems: [],
+          selectedItems: groupRackSelection(groups, groups[0].id),
         });
         return null;
       },
@@ -1256,11 +1263,12 @@ export const useRackStore = create<RackStore>()(
         const groups = next.groups.length
           ? layout(next.groups, facility.aisleWidthFt)
           : get().groups;
+        const activeId = next.activeGroupId || groups[0]?.id || get().activeGroupId;
         setDesign({
           facility,
           groups,
-          activeGroupId: next.activeGroupId || groups[0]?.id || get().activeGroupId,
-          selectedItems: [],
+          activeGroupId: activeId,
+          selectedItems: groupRackSelection(groups, activeId),
           ...(next.safetyElements ? { safetyElements: next.safetyElements } : {}),
           ...(next.buildingFeatures
             ? { buildingFeatures: sanitizeBuildingFeatures(next.buildingFeatures) }
@@ -1273,8 +1281,9 @@ export const useRackStore = create<RackStore>()(
       },
 
       resetDemo: () => {
+        const fresh = freshWorkingDesign();
         set({
-          ...freshWorkingDesign(),
+          ...fresh,
           facility: {
             ...DEFAULT_FACILITY,
             outline: null,
@@ -1283,7 +1292,7 @@ export const useRackStore = create<RackStore>()(
           },
           viewReset: get().viewReset + 1,
           planBackdrop: null,
-          selectedItems: [],
+          selectedItems: groupRackSelection(fresh.groups, fresh.activeGroupId),
           undoStack: [],
           redoStack: [],
           dragOrigin: null,
@@ -1391,17 +1400,19 @@ export const useRackStore = create<RackStore>()(
 
       applySnapshot: (state, name, link) => {
         const facility = sanitizeFacility({ ...DEFAULT_FACILITY, ...state.facility });
+        const groupsNext = layout(state.groups, facility.aisleWidthFt);
+        const activeId = state.activeGroupId || state.groups[0]?.id || "G1";
         setDesign({
-          groups: layout(state.groups, facility.aisleWidthFt),
+          groups: groupsNext,
           facility,
           safetyElements: state.safetyElements ?? [],
           buildingFeatures: sanitizeBuildingFeatures(state.buildingFeatures),
           manualBomLines: sanitizeManualBomLines(state.manualBomLines),
-          activeGroupId: state.activeGroupId || state.groups[0]?.id || "G1",
+          activeGroupId: activeId,
           showPallets: state.showPallets ?? get().showPallets,
           showDimensions: state.showDimensions ?? get().showDimensions,
           showLabels: state.showLabels ?? get().showLabels,
-          selectedItems: [],
+          selectedItems: groupRackSelection(groupsNext, activeId),
           ...(name !== undefined ? { currentDesignName: name } : {}),
           ...(link
             ? {
