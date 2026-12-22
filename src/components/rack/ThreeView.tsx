@@ -1251,6 +1251,7 @@ export function ThreeView() {
   const showPallets = useRackStore((s) => s.showPallets);
   const setAutoRotate = useRackStore((s) => s.setAutoRotate);
   const setShowPallets = useRackStore((s) => s.setShowPallets);
+  const clearSelection = useRackStore((s) => s.clearSelection);
   const group = useActiveGroup();
   const groups = useRackStore((s) => s.groups);
   const selectedItems = useRackStore((s) => s.selectedItems);
@@ -1347,6 +1348,18 @@ export function ThreeView() {
             className="inline-flex h-11 sm:h-8 items-center rounded-md border border-border bg-surface px-2 hover:bg-surface-elevated"
           >
             Isolate selected {isolate ? "on" : "off"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              clearSelection();
+              setIsolate(false);
+              setResetKey((n) => n + 1);
+            }}
+            disabled={selectedRows === 0}
+            className="inline-flex h-11 items-center rounded-md border border-border bg-surface px-2 font-semibold hover:bg-surface-elevated disabled:opacity-40 sm:h-8"
+          >
+            Clear highlight
           </button>
         </div>
         <p className="mt-2 hidden text-muted sm:block">
