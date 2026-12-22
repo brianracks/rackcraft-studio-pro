@@ -169,6 +169,8 @@ export function Studio() {
         /* ignore legacy import */
       }
       useRackStore.getState().establishBaseline();
+      const ready = useRackStore.getState();
+      if (ready.selectedItems.length === 0) ready.setActiveGroupId(ready.activeGroupId);
     });
   }, []);
 
