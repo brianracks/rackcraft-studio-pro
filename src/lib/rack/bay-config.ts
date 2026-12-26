@@ -1,3 +1,4 @@
+import { evenBeamHeight } from "./beam-height.ts";
 import type { BayOverride, BeamLevel, ConfigGroup } from "./types.ts";
 import { FACE_HEIGHTS } from "./types.ts";
 
@@ -186,6 +187,78 @@ export function mutateBayLevels(
     if (!levels) continue;
     changed = true;
     overrides[bayKey(rowIndex, b)] = { ...(overrides[bayKey(rowIndex, b)] ?? {}), beamLevels: levels };
+  }
+  if (!changed) return group.bayOverrides;
+  return sanitizeBayOverrides({ ...group, bayOverrides: overrides });
+}
+
+/**
+ * Levels that sat on the old frame top follow the new top. Everything else
+ * clamps inside the frame, on even inches, with the same 6" neighbor gap
+ * the elevation nudges use.
+ */
+export function resizeFrameLevels(levels: BeamLevel[], oldHeight: number, newHeight: number): BeamLevel[] {
+  const next = levels.map((lvl) => ({
+    ...lvl,
+    height: lvl.height >= oldHeight ? newHeight : Math.min(lvl.height, newHeight),
+  }));
+  // Walk from the top. A shorter frame must keep a 6" gap instead of
+  // stacking every beam that used to sit above the new top.
+  for (let idx = next.length - 1; idx >= 0; idx--) {
+    const ceiling = idx === next.length - 1 ? newHeight : next[idx + 1].height - 6;
+    const hi = Math.max(12, ceiling);
+    const desired = Math.min(next[idx].height, hi);
+    next[idx] = {
+      ...next[idx],
+      height: evenBeamHeight(next[idx].height, Math.max(12, desired), 12, hi),
+    };
+  }
+  next.sort((a, b) => a.height - b.height);
+  return next;
+}
+
+/** Frame-height change for the group default and every bay override. */
+export function withUprightHeight(
+  group: ConfigGroup,
+  uprightHeight: number,
+): Pick<ConfigGroup, "uprightHeight" | "beamLevels" | "bayOverrides"> {
+  const nextHeight = Math.max(48, Math.min(480, Math.round(uprightHeight)));
+  const oldHeight = group.uprightHeight;
+  const overrides: Record<string, BayOverride> = {};
+  for (const [key, value] of Object.entries(group.bayOverrides ?? {})) {
+    overrides[key] = {
+      ...value,
+      ...(value.beamLevels
+        ? { beamLevels: resizeFrameLevels(value.beamLevels, oldHeight, nextHeight) }
+        : {}),
+    };
+  }
+  return {
+    uprightHeight: nextHeight,
+    beamLevels: resizeFrameLevels(group.beamLevels, oldHeight, nextHeight),
+    bayOverrides: sanitizeBayOverrides({ ...group, uprightHeight: nextHeight, bayOverrides: overrides }),
+  };
+}
+
+/** Copy one bay's length and levels onto other bays in the same row. */
+export function copyBayConfig(
+  group: ConfigGroup,
+  rowIndex: number,
+  fromBay: number,
+  toBays: number[],
+): Record<string, BayOverride> | undefined {
+  const source = resolveBay(group, rowIndex, fromBay);
+  const bays = Math.max(1, Math.round(group.baysPerRow) || 1);
+  const overrides = { ...(group.bayOverrides ?? {}) };
+  let changed = false;
+  for (const bay of toBays) {
+    if (bay === fromBay || bay < 0 || bay >= bays) continue;
+    changed = true;
+    overrides[bayKey(rowIndex, bay)] = {
+      ...(overrides[bayKey(rowIndex, bay)] ?? {}),
+      beamLength: source.beamLength,
+      beamLevels: source.beamLevels.map((lvl) => ({ ...lvl })),
+    };
   }
   if (!changed) return group.bayOverrides;
   return sanitizeBayOverrides({ ...group, bayOverrides: overrides });

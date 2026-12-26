@@ -9,7 +9,6 @@ import {
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Toaster } from "sonner";
 import { Header } from "@/components/rack/Header";
-import { ElevationView } from "@/components/rack/ElevationView";
 import { Sidebar } from "@/components/rack/Sidebar";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
@@ -18,6 +17,9 @@ import { useRackStore } from "@/lib/rack/store";
 import { cn } from "@/lib/utils";
 import type { ConfigGroup, Facility } from "@/lib/rack/types";
 
+function loadField() {
+  return import("@/components/rack/FieldView");
+}
 function loadFloorPlan() {
   return import("@/components/rack/FloorPlanView");
 }
@@ -31,12 +33,14 @@ function loadDigitizer() {
   return import("@/components/rack/DigitizerView");
 }
 
+const FieldView = lazy(() => loadField().then((m) => ({ default: m.FieldView })));
 const FloorPlanView = lazy(() => loadFloorPlan().then((m) => ({ default: m.FloorPlanView })));
 const ThreeView = lazy(() => loadThree().then((m) => ({ default: m.ThreeView })));
 const BomView = lazy(() => loadBom().then((m) => ({ default: m.BomView })));
 const DigitizerView = lazy(() => loadDigitizer().then((m) => ({ default: m.DigitizerView })));
 
 const TAB_PRELOAD: Partial<Record<TabId, () => Promise<unknown>>> = {
+  elevation: loadField,
   floorplan: loadFloorPlan,
   "3d": loadThree,
   bom: loadBom,
@@ -205,7 +209,11 @@ export function Studio() {
         </aside>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TabBar placement="top" />
-          {tab === "elevation" ? <ElevationView /> : null}
+          {tab === "elevation" ? (
+            <Suspense fallback={<ViewFallback label="Loading field view…" />}>
+              <FieldView />
+            </Suspense>
+          ) : null}
           {tab === "floorplan" ? (
             <Suspense fallback={<ViewFallback label="Loading floor plan…" />}>
               <FloorPlanView />
