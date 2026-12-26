@@ -57,6 +57,21 @@ function BlockBrowserGestures() {
   return null;
 }
 
+function fieldCamera(height: number, length: number) {
+  const dist = Math.max(260, Math.max(length, height) * 1.8);
+  const pitch = 0.35;
+  const yaw = 0.55;
+  const targetY = height / 2;
+  return {
+    position: [
+      dist * Math.cos(pitch) * Math.sin(yaw),
+      targetY + dist * Math.sin(pitch),
+      dist * Math.cos(pitch) * Math.cos(yaw),
+    ] as [number, number, number],
+    target: [0, targetY, 0] as [number, number, number],
+  };
+}
+
 function FrameRig({
   frameKey,
   height,
@@ -70,18 +85,21 @@ function FrameRig({
   const metrics = useRef({ height, length });
   metrics.current = { height, length };
   useEffect(() => {
-    const { height: frameHeight, length: frameLength } = metrics.current;
-    const span = Math.max(frameLength, frameHeight, 80);
-    const dist = span * 1.35 + 36;
-    const target: [number, number, number] = [0, frameHeight * 0.42, 0];
-    camera.position.set(frameLength * 0.15, frameHeight * 0.62, dist);
-    camera.lookAt(target[0], target[1], target[2]);
+    const view = fieldCamera(metrics.current.height, metrics.current.length);
+    camera.position.set(view.position[0], view.position[1], view.position[2]);
+    camera.lookAt(view.target[0], view.target[1], view.target[2]);
     const perspective = camera as THREE.PerspectiveCamera;
+    perspective.fov = 45;
+    const dist = Math.hypot(
+      view.position[0] - view.target[0],
+      view.position[1] - view.target[1],
+      view.position[2] - view.target[2],
+    );
     perspective.far = Math.max(4000, dist * 8);
     perspective.updateProjectionMatrix();
     const ctrl = controls as unknown as { target?: THREE.Vector3; update?: () => void } | null;
     if (ctrl?.target) {
-      ctrl.target.set(target[0], target[1], target[2]);
+      ctrl.target.set(view.target[0], view.target[1], view.target[2]);
       ctrl.update?.();
     }
     invalidate();
@@ -243,7 +261,7 @@ export function FieldView() {
           className="touch-none"
           frameloop={spin ? "always" : "demand"}
           dpr={isPhoneWebgl() ? [1, 1.5] : [1, 2]}
-          camera={{ fov: 40, near: 0.1, far: 8000, position: [0, 80, 280] }}
+          camera={{ fov: 45, near: 0.1, far: 8000, position: [170, 214, 280] }}
           gl={{ antialias: !isPhoneWebgl(), alpha: false }}
           onCreated={({ gl }) => {
             gl.setClearColor("#e8eef4");
@@ -420,7 +438,7 @@ export function FieldView() {
         </div>
       </div>
 
-      <section className="no-print flex max-h-[46dvh] shrink-0 flex-col border-t border-border bg-surface">
+      <section className="no-print flex h-52 max-h-52 shrink-0 flex-col border-t border-border bg-surface">
         <div className="flex shrink-0 gap-1 border-b border-border px-1 py-1">
           {sheetButton("dimensions", "Dimensions")}
           {sheetButton("beams", "Beam TOB")}
