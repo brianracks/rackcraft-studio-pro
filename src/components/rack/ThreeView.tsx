@@ -179,7 +179,7 @@ function braceItem(
 
 export type RowHighlight = "selected" | "dimmed" | "none";
 
-function RackRow({
+export function RackRow({
   group,
   rowIndex,
   showPallets,

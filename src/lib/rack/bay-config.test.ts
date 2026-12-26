@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { beamSpecTotals, mutateBayLevels, patchBays, resolveBay, rowLengthIn, sanitizeBayOverrides } from "./bay-config.ts";
+import { beamSpecTotals, copyBayConfig, mutateBayLevels, patchBays, resolveBay, rowLengthIn, sanitizeBayOverrides, withUprightHeight } from "./bay-config.ts";
 import { computeBom } from "./bom.ts";
 import { DEMO_GROUPS } from "./defaults.ts";
 import { groupPalletPositions, hydrateGroup, rowFootprint } from "./geometry.ts";
@@ -192,5 +192,87 @@ describe("per-bay configuration", () => {
     assert.equal(resolveBay(single, 0, 1).beamLevels.length, 3);
     assert.equal(resolveBay(single, 0, 0).beamLevels.length, 2);
     assert.equal(resolveBay(single, 0, 2).beamLevels.length, 2);
+  });
+
+  it("copies one bay's length and levels onto the next bay and onto every bay", () => {
+    const base = group({
+      uprightHeight: 192,
+      baysPerRow: 3,
+      bayOverrides: {
+        "0:0": {
+          beamLength: 144,
+          beamLevels: [
+            { height: 60, faceHeight: '5"', pinType: "4P", description: "Level 1" },
+            { height: 120, faceHeight: '5"', pinType: "4P", description: "Level 2" },
+          ],
+        },
+      },
+    });
+    const nextOnly = { ...base, bayOverrides: copyBayConfig(base, 0, 0, [1]) };
+    assert.equal(resolveBay(nextOnly, 0, 1).beamLength, 144);
+    assert.deepEqual(
+      resolveBay(nextOnly, 0, 1).beamLevels.map((lvl) => lvl.height),
+      [60, 120],
+    );
+    assert.equal(resolveBay(nextOnly, 0, 2).beamLength, 96);
+
+    const all = { ...base, bayOverrides: copyBayConfig(base, 0, 0, [0, 1, 2]) };
+    assert.equal(resolveBay(all, 0, 2).beamLength, 144);
+    assert.equal(resolveBay(all, 0, 2).beamLevels.length, 2);
+  });
+
+  it("a beam that sits on the frame top follows a taller or shorter frame, including bay overrides", () => {
+    const base = group({
+      uprightHeight: 96,
+      beamLevels: [
+        { height: 48, faceHeight: '4"', pinType: "4P", description: "Level 1" },
+        { height: 96, faceHeight: '4"', pinType: "4P", description: "Level 2" },
+      ],
+      bayOverrides: {
+        "0:1": {
+          beamLevels: [
+            { height: 36, faceHeight: '4"', pinType: "4P", description: "Level 1" },
+            { height: 96, faceHeight: '4"', pinType: "4P", description: "Level 2" },
+          ],
+        },
+      },
+    });
+    const taller = { ...base, ...withUprightHeight(base, 120) };
+    assert.equal(taller.uprightHeight, 120);
+    assert.deepEqual(
+      taller.beamLevels.map((lvl) => lvl.height),
+      [48, 120],
+    );
+    assert.deepEqual(
+      resolveBay(taller, 0, 1).beamLevels.map((lvl) => lvl.height),
+      [36, 120],
+    );
+    const shorter = { ...taller, ...withUprightHeight(taller, 84) };
+    assert.deepEqual(
+      shorter.beamLevels.map((lvl) => lvl.height),
+      [48, 84],
+    );
+    assert.equal(resolveBay(shorter, 0, 0).beamLevels[0].height, 48);
+  });
+
+  it("shrinking a four-level frame keeps a 6 inch gap, including a 12 inch step", () => {
+    const levels = [48, 96, 144, 192].map((height, index) => ({
+      height,
+      faceHeight: '4"' as const,
+      pinType: "4P",
+      description: `Level ${index + 1}`,
+    }));
+    const base = group({ uprightHeight: 192, beamLevels: levels });
+    const stepped = { ...base, ...withUprightHeight(base, 180) };
+    assert.deepEqual(
+      stepped.beamLevels.map((lvl) => lvl.height),
+      [48, 96, 144, 180],
+    );
+    const packed = { ...base, ...withUprightHeight(base, 96) };
+    const heights = packed.beamLevels.map((lvl) => lvl.height);
+    assert.deepEqual(heights, [48, 84, 90, 96]);
+    for (let index = 1; index < heights.length; index++) {
+      assert.ok(heights[index] - heights[index - 1] >= 6);
+    }
   });
 });
